@@ -12,4 +12,4 @@ export const config = {
 };
 
 // Version de la app (se ve en Ajustes). Al subirla, cambia tambien CACHE en sw.js.
-export const VERSION = '1.3.1';
+export const VERSION = '1.3.2';

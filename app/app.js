@@ -881,7 +881,21 @@ async function accion(fn) {
 
 // Tocar fuera cierra la hoja, salvo en el editor de recetas (para no perder lo escrito sin querer).
 hoja.addEventListener('click', (ev) => { if (ev.target === hoja && !['receta', 'nuevo'].includes(ui.hoja)) hoja.close(); });
+// Con el teclado abierto, la hoja se apoya encima del teclado y se limita a la parte visible,
+// para que el buscador no se quede escondido debajo.
+function ajustarHoja() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const tapado = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  hoja.style.marginBottom = tapado > 80 ? `${tapado}px` : '';
+  hoja.style.setProperty('--hmax', tapado > 80 ? `${Math.floor(vv.height * 0.96)}px` : '88vh');
+}
+window.visualViewport?.addEventListener('resize', ajustarHoja);
+window.visualViewport?.addEventListener('scroll', ajustarHoja);
+
 hoja.addEventListener('close', () => {
+  hoja.style.marginBottom = '';
+  hoja.style.removeProperty('--hmax');
   if (hoja.open) return; // evento tardío de una hoja anterior: ya se ha abierto otra y no hay que borrar su estado
   ui.hoja = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null;
 });

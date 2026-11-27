@@ -190,12 +190,12 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 /* ------------------------------------------------------------------ hoja inferior */
 dialog {
   width: 100%; max-width: 620px; margin: auto auto 0; padding: 0; border: 0; border-radius: 22px 22px 0 0;
-  background: var(--tarjeta); color: var(--texto); max-height: 88vh; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.25);
+  background: var(--tarjeta); color: var(--texto); max-height: var(--hmax, 88vh); box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.25);
 }
 dialog[open] { animation: sube 0.22s ease; }
 @keyframes sube { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-.hoja-int { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 88vh; display: flex; flex-direction: column; gap: 12px; }
+.hoja-int { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: var(--hmax, 88vh); display: flex; flex-direction: column; gap: 12px; }
 .hoja-cab { display: flex; align-items: center; justify-content: space-between; }
 .hoja-lista { overflow-y: auto; margin: 0 -16px; padding: 0 16px; }
 .add-fila {
