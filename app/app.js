@@ -1,6 +1,6 @@
 import { config, VERSION } from './config.js';
 import { crearStoreLocal, crearStoreSupabase } from './store.js';
-import { TIENDAS, nombreTienda, asignar, repartirLista, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo } from './compare.js';
+import { TIENDAS, nombreTienda, asignar, repartirLista, origenesRecetas, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo } from './compare.js';
 
 const $ = (s) => document.querySelector(s);
 const vista = $('#vista');
@@ -59,7 +59,7 @@ const guardarYo = (v) => {
 
 let store;
 const ui = {
-  tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null, pasados: new Set(), // pasados: días ya pasados a la lista (solo en este móvil)
+  tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
   yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(),
 };
@@ -93,7 +93,7 @@ function itemsLista() {
   const por = Object.fromEntries(ingredientes.map((i) => [i.id, i]));
   return Object.entries(lista)
     .filter(([id]) => por[id])
-    .map(([id, v]) => ({ id, nombre: por[id].nombre, consulta: por[id].consulta, modo: por[id].modo || 'unidad', carne: Boolean(por[id].carne), cantidad: Number(v.cantidad), hecho: v.hecho, tienda_compra: v.tienda_compra || null, precio_pagado: v.precio_pagado ?? null }))
+    .map(([id, v]) => ({ id, nombre: por[id].nombre, consulta: por[id].consulta, modo: por[id].modo || 'unidad', carne: Boolean(por[id].carne), cantidad: Number(v.cantidad), hecho: v.hecho, tienda_compra: v.tienda_compra || null, precio_pagado: v.precio_pagado ?? null, recetas: v.recetas || [] }))
     .sort(porNombre);
 }
 
@@ -178,6 +178,14 @@ function chipAhorroMin(ajustes, enHero = false) {
   return `<button class="chip-min${enHero ? ' en-hero' : ''}" data-acc="ir" data-tab="ajustes" aria-label="Ahorro mínimo por tienda; cambiar en Ajustes">${min > 0 ? `Ahorro mín. por tienda: ${euro.format(min)}` : 'Ahorro mín. por tienda: desactivado'}</button>`;
 }
 
+// Etiqueta con la(s) receta(s) de las que viene el producto (solo si se pasó desde el menú o una receta).
+function etqRecetas(x) {
+  const nombres = (x.recetas || []).map((id) => store.estado.recetas[id]?.nombre).filter(Boolean);
+  if (!nombres.length) return '';
+  const mas = nombres.length > 2 ? ` +${nombres.length - 2}` : '';
+  return `<span class="etq rec" title="${esc(nombres.join(', '))}">${esc(nombres.slice(0, 2).join(' · '))}${mas}</span>`;
+}
+
 function detalleUnidad(x) {
   if (x.modo === 'peso') return `<span class="num">${euro.format(x.e.precio)}/kg</span>`;
   return x.cantidad > 1 ? `<span class="num">${euro.format(x.e.precio)} c/u</span>` : '';
@@ -186,7 +194,7 @@ function detalleUnidad(x) {
 function filaItem(x, coste, etq, extra) {
   return `<div class="item ${x.hecho ? 'hecho' : ''}">
     <div class="check"><input class="redonda" type="checkbox" data-acc="hecho" data-id="${esc(x.id)}" ${x.hecho ? 'checked' : ''} aria-label="Comprado: ${esc(x.nombre)}"></div>
-    <div><div class="nombre">${esc(x.nombre)}</div><div class="meta">${x.fijo ? '<span class="etq fijo">a mano</span>' : etq}${extra}</div></div>
+    <div><div class="nombre">${esc(x.nombre)}</div><div class="meta">${x.fijo ? '<span class="etq fijo">a mano</span>' : etq}${extra}${etqRecetas(x)}</div></div>
     <div class="precio-fila num">${coste == null ? '' : euro.format(coste)}</div>
     <div class="controles">
       <div class="cantidad">
@@ -410,6 +418,17 @@ const huecosMenu = () => {
   });
 };
 
+const claveHueco = (x) => `${x.dia}|${x.comida}|${x.quien}`;
+// Huecos que aún no se han pasado a la lista (el aviso de «pasado» es compartido entre los dos móviles).
+const pendientesMenu = (huecos = huecosMenu()) => huecos.filter((x) => !store.estado.pasado[claveHueco(x)]);
+
+// Suma los huecos a la lista (con la receta de origen de cada producto) y los marca como pasados.
+async function pasarALista(huecos) {
+  const { recetas, ingredientes } = store.estado;
+  await store.sumarLista(sumarRecetas(huecos, recetas, ingredientes), origenesRecetas(huecos, recetas));
+  await store.marcarPasado(huecos.map(claveHueco));
+}
+
 function selectorReceta(d, c, quien, etiqueta, recetas) {
   const actual = store.estado.menu[`${d}|${c.id}|${quien}`];
   return `<label class="linea-menu"><span>${esc(etiqueta)}</span>
@@ -460,16 +479,17 @@ function vistaMenu() {
     return h + `<div class="vacio"><h2>Primero, las recetas</h2><p>Crea alguna receta y después elígela aquí para cada día.</p>
       <button class="primario" data-acc="ir" data-tab="recetas">Ir a Recetas</button></div>`;
   }
-  h += `<div class="acciones-menu"><button class="primario" data-acc="menuALista" ${n ? '' : 'disabled'}>Pasar todo</button>
+  const nPend = pendientesMenu(todos).length;
+  h += `<div class="acciones-menu"><button class="primario" data-acc="menuALista" ${nPend ? '' : 'disabled'}>${!n ? 'Pasar todo' : nPend ? `Pasar lo pendiente (${nPend})` : 'Todo pasado ✓'}</button>
     <button data-acc="vaciarMenu" ${Object.keys(menu).length ? '' : 'disabled'}>Vaciar semana</button></div>
-    <p class="suave nota-menu">«Pasar todo» y «Pasar a la lista» suman el menú de los dos, lo veas como lo veas.</p>`;
+    <p class="suave nota-menu">Se pasa el menú de los dos, lo veas como lo veas, y solo lo que aún no está en la lista: lo ya pasado queda marcado para los dos móviles y no se repite.</p>`;
   for (let d = 0; d < 7; d++) {
     const nDia = todos.filter((x) => Number(x.dia) === d).length;
-    const pasado = ui.pasados.has(d);
+    const pasado = nDia > 0 && !pendientesMenu(todos.filter((x) => Number(x.dia) === d)).length;
     h += `<section class="tarjeta dia${d === hoy ? ' hoy' : ''}${d >= 5 ? ' finde' : ''}">
       <header class="dia-cab"><span class="dia-ini" aria-hidden="true">${INICIALES[d]}</span>
         <h2>${DIAS[d]}</h2>${d === hoy ? '<span class="etq-hoy">Hoy</span>' : ''}
-        <button class="mini dia-pasar${pasado ? ' hecho' : ''}" data-acc="diaALista" data-dia="${d}" ${nDia ? '' : 'disabled'}>${pasado ? 'Pasado ✓' : 'Pasar a la lista'}</button></header>
+        <button class="mini dia-pasar${pasado ? ' hecho' : ''}" data-acc="diaALista" data-dia="${d}" ${nDia ? '' : 'disabled'}${pasado ? ' title="Pulsa para volver a pasarlo"' : ''}>${pasado ? 'Pasado ✓' : 'Pasar a la lista'}</button></header>
       <div class="bloque">${comidasVisibles().map((c) => bloqueComida(d, c, recetas, ver)).join('')}</div></section>`;
   }
   return h;
@@ -548,10 +568,11 @@ function abrirEditarLinea(id) {
     <label class="campo"><span>${peso ? 'Gramos' : 'Unidades'}</span>
       <input type="text" inputmode="decimal" id="leCant" autocomplete="off" value="${peso ? Math.round(it.cantidad * 1000) : it.cantidad}"></label>
     <label class="campo"><span>Tienda donde lo compras</span>
-      <select id="leTienda" data-acc="leTienda">${TIENDAS.map((t) => `<option value="${t.id}" ${t.id === tSel ? 'selected' : ''}>${t.nombre}</option>`).join('')}</select></label>
+      <select id="leTienda" data-acc="leTienda">${TIENDAS.filter((t) => t.id === tSel || tiendasDe(it, [t.id]).length).map((t) => `<option value="${t.id}" ${t.id === tSel ? 'selected' : ''}>${t.nombre}</option>`).join('')}</select></label>
     <label class="campo"><span>Precio ${peso ? '(€/kg)' : '(€ por unidad)'}</span>
       <input type="text" inputmode="decimal" id="lePrecio" autocomplete="off" placeholder="Sin precio" value="${precio != null ? Number(precio).toFixed(2).replace('.', ',') : ''}"></label>
-    <p class="suave">Si lo compras en otra tienda o a otro precio, se guarda solo para esta línea y no cambia los precios de Precios.</p>
+    <label class="interruptor"><input type="checkbox" id="leActualizar" checked> Guardar también como precio de esa tienda</label>
+    <p class="suave">Con la casilla marcada, el precio queda actualizado en Precios para esa tienda. Si lo desmarcas, vale solo para esta línea (por ejemplo, una oferta).</p>
     <button class="primario" data-acc="guardarLinea">Guardar</button>
     ${it.tienda_compra ? '<button data-acc="autoLinea">Volver al reparto automático</button>' : ''}
   </div>`;
@@ -650,6 +671,11 @@ function pintarAdd() {
         <span>${esc(i.nombre)} ${i.modo === 'peso' ? '<span class="etq kg">€/kg</span>' : ''}</span>
         <span class="marca">${lista[i.id] ? '✓' : ''}</span></button>`)
       .join('') || '<p class="suave">Sin resultados.</p>';
+  // Lo que escribes no existe: se puede crear y añadir a la lista en el momento.
+  const nombre = ui.buscarAdd.trim().replace(/\s+/g, ' ');
+  if (nombre && !ingredientes.some((i) => i.nombre.toLowerCase() === nombre.toLowerCase())) {
+    el.innerHTML += `<button class="add-fila nuevo" data-acc="crearRapido" data-nombre="${esc(nombre)}"><span>＋ Crear «${esc(nombre)}» y añadir</span></button>`;
+  }
 }
 
 function abrirCandidatos(ingId, t) {
@@ -673,19 +699,21 @@ function abrirCandidatos(ingId, t) {
 }
 
 // Hoja «Nuevo ingrediente»: nombre, tipo y el precio de cada tienda, todo de una vez.
-function abrirNuevoIng() {
-  ui.ni = { nombre: '', peso: false, carne: false, precios: {} };
+// aLista: se abre desde «Añadir a la lista»: al crearlo también entra en la lista (opcionalmente ya marcado).
+function abrirNuevoIng(nombre = '', aLista = false) {
+  ui.ni = { nombre, peso: false, carne: false, precios: {}, aLista, carrito: false };
   ui.hoja = 'nuevo';
   hoja.innerHTML = `<div class="hoja-int">
-    <div class="hoja-cab"><h2>Nuevo ingrediente</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
-    <input type="text" id="niNombre" data-acc="niNombre" placeholder="Nombre, p. ej. kiwi" autocomplete="off">
+    <div class="hoja-cab"><h2>${aLista ? 'Nuevo en la lista' : 'Nuevo ingrediente'}</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
+    <input type="text" id="niNombre" data-acc="niNombre" placeholder="Nombre, p. ej. kiwi" autocomplete="off" value="${esc(nombre)}">
     <div class="interruptores izq">
       <label class="interruptor"><input type="checkbox" data-acc="niCarne"> Carne</label>
-      <label class="interruptor"><input type="checkbox" data-acc="niPeso"> Al peso</label></div>
+      <label class="interruptor"><input type="checkbox" data-acc="niPeso"> Al peso</label>
+      ${aLista ? '<label class="interruptor"><input type="checkbox" data-acc="niCarrito"> Ya en el carrito</label>' : ''}</div>
     <div class="hoja-lista"><p class="suave" id="niAyuda"></p><div id="niTiendas"></div></div>
-    <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button><button class="primario" data-acc="crearIng">Crear ingrediente</button></div></div>`;
+    <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button><button class="primario" data-acc="crearIng">${aLista ? 'Crear y añadir' : 'Crear ingrediente'}</button></div></div>`;
   pintarNi();
-  hoja.showModal();
+  if (!hoja.open) hoja.showModal(); // desde «Añadir» la hoja ya está abierta: se sustituye su contenido
   $('#niNombre').focus();
 }
 
@@ -908,7 +936,7 @@ document.addEventListener('click', (ev) => {
         hoja.close();
       });
     case 'guardarLinea': {
-      const { id: lid, auto } = ui.le;
+      const { id: lid } = ui.le;
       const peso = esPeso(lid);
       const v = aNumero($('#leCant').value);
       if (!Number.isFinite(v) || v <= 0) return alert('Escribe una cantidad mayor que 0.');
@@ -917,11 +945,27 @@ document.addEventListener('click', (ev) => {
       if (p !== null && (!Number.isFinite(p) || p < 0)) return alert('Escribe un precio válido, por ejemplo 2,50.');
       const tienda = $('#leTienda').value;
       const cantidad = peso ? Math.round(v) / 1000 : Math.max(1, Math.round(v));
-      // Si queda igual que el reparto automático, no se fija nada: la línea sigue el reparto.
-      const igual = auto && auto.t === tienda && (p === null || Math.abs(p - auto.precio) < 0.005) && !lista[lid]?.tienda_compra;
+      const { elecciones: el0, ajustes } = store.estado;
+      const clave = `${lid}|${tienda}`;
+      const eAct = el0[clave];
+      const actualizar = $('#leActualizar').checked && p !== null;
+      const cambiaPrecio = actualizar && (eAct?.precio == null || Math.abs(Number(eAct.precio) - p) >= 0.005);
+      // Con el precio ya actualizado, ¿el reparto automático mandaría el producto a esa tienda?
+      const el2 = cambiaPrecio ? { ...el0, [clave]: { ...(eAct || {}), precio: p } } : el0;
+      const items2 = itemsLista().map((x) => (x.id === lid ? { ...x, cantidad, tienda_compra: null, precio_pagado: null } : x));
+      const r2 = repartirLista(items2, el2, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+      const tAuto = r2.porTienda.flatMap((g) => g.items).find((x) => x.id === lid)?.t;
+      const precioRef = el2[clave]?.precio ?? null;
+      const mismoPrecio = p === null || (precioRef != null && Math.abs(Number(precioRef) - p) < 0.005);
+      // Igual que el reparto automático: no se fija nada y la línea lo sigue. Si no, queda fijada a esa tienda.
+      const cambios = tAuto === tienda && mismoPrecio
+        ? { cantidad, tienda_compra: null, precio_pagado: null }
+        : { cantidad, tienda_compra: tienda, precio_pagado: mismoPrecio ? null : p };
       return accion(async () => {
-        await store.setLista(lid, igual ? { cantidad } : { cantidad, tienda_compra: tienda, precio_pagado: p });
+        if (cambiaPrecio) await store.setEleccion(lid, tienda, { precio: p, precio_unidad: null, unidad: null, origen: 'manual' });
+        await store.setLista(lid, cambios);
         hoja.close();
+        if (cambiaPrecio) avisar(`Precio de ${nombreTienda(tienda)} actualizado`);
       });
     }
     case 'finalizarCompra': {
@@ -981,6 +1025,7 @@ document.addEventListener('click', (ev) => {
     }
     case 'modoPrecios': ui.preciosModo = b.dataset.modo; return render();
     case 'nuevoIng': return abrirNuevoIng();
+    case 'crearRapido': return abrirNuevoIng(b.dataset.nombre, true);
     case 'crearIng': {
       const ni = ui.ni;
       const nombre = ni.nombre.trim().replace(/\s+/g, ' ');
@@ -1002,10 +1047,11 @@ document.addEventListener('click', (ev) => {
           if (!permitidas.has(tienda)) continue; // por si se cambió Carne después de escribir un precio
           await store.setEleccion(nuevo, tienda, { precio: v, precio_unidad: null, unidad: null, origen: 'manual' });
         }
+        if (ni.aLista) await store.setLista(nuevo, { cantidad: cantidadInicial(nuevo), hecho: ni.carrito });
         hoja.close();
-        ui.buscarProd = nombre;
+        if (!ni.aLista) ui.buscarProd = nombre;
         render();
-        avisar(`«${nombre}» creado`);
+        avisar(ni.aLista ? `«${nombre}» creado y añadido a la lista` : `«${nombre}» creado`);
       });
     }
     case 'guardarProducto': {
@@ -1114,39 +1160,38 @@ document.addEventListener('click', (ev) => {
     case 'recetaALista': {
       const r = store.estado.recetas[id];
       return accion(async () => {
-        await store.sumarLista(sumarRecetas([{ receta_id: id, factor: 1 }], store.estado.recetas, store.estado.ingredientes));
+        const partes = [{ receta_id: id, factor: 1 }];
+        await store.sumarLista(sumarRecetas(partes, store.estado.recetas, store.estado.ingredientes), origenesRecetas(partes, store.estado.recetas));
         avisar(`Ingredientes de «${r.nombre}» añadidos a la lista`);
       });
     }
     case 'menuALista': {
-      const huecos = huecosMenu();
-      const total = sumarRecetas(huecos, store.estado.recetas, store.estado.ingredientes);
-      const n = Object.keys(total).length;
-      if (!n) return;
-      if (!confirm(`Se añadirán ${n} ${n === 1 ? 'ingrediente' : 'ingredientes'} de ${huecos.length} ${huecos.length === 1 ? 'plato' : 'platos'} del menú a la lista. Lo que ya esté en la lista se suma. ¿Seguir?`)) return;
+      const huecos = pendientesMenu();
+      if (!huecos.length) return avisar('Todo el menú ya está pasado a la lista');
       return accion(async () => {
-        await store.sumarLista(total);
-        huecos.forEach((x) => ui.pasados.add(Number(x.dia)));
+        await pasarALista(huecos);
         irA('lista');
-        avisar('Menú pasado a la lista');
+        avisar(`${huecos.length} ${huecos.length === 1 ? 'plato pasado' : 'platos pasados'} a la lista`);
       });
     }
     case 'diaALista': {
       const d = Number(b.dataset.dia);
-      const huecos = huecosMenu().filter((x) => Number(x.dia) === d);
-      const total = sumarRecetas(huecos, store.estado.recetas, store.estado.ingredientes);
-      if (!Object.keys(total).length) return;
-      if (ui.pasados.has(d) && !confirm(`Ya pasaste el ${DIAS[d].toLowerCase()} a la lista. Si sigues, se suma otra vez. ¿Seguir?`)) return;
+      const delDia = huecosMenu().filter((x) => Number(x.dia) === d);
+      if (!delDia.length) return;
+      let huecos = pendientesMenu(delDia);
+      if (!huecos.length) {
+        // Todo el día ya estaba pasado: solo se repite si lo pides expresamente.
+        if (!confirm(`El ${DIAS[d].toLowerCase()} ya está pasado a la lista. ¿Volver a pasarlo? Se suma otra vez.`)) return;
+        huecos = delDia;
+      }
       return accion(async () => {
-        await store.sumarLista(total);
-        ui.pasados.add(d);
+        await pasarALista(huecos);
         render();
         avisar(`${DIAS[d]} pasado a la lista`);
       });
     }
     case 'vaciarMenu':
       if (!confirm('¿Quitar todas las recetas del menú de la semana? Las recetas no se borran.')) return;
-      ui.pasados.clear();
       return accion(() => store.vaciarMenu());
     case 'elegir': return abrirCandidatos(id, t);
     case 'cand': {
@@ -1231,7 +1276,6 @@ document.addEventListener('change', (ev) => {
       });
     }
     case 'menu':
-      ui.pasados.delete(Number(el.dataset.dia));
       return accion(() => store.setMenu(Number(el.dataset.dia), el.dataset.comida, el.dataset.quien, el.value || null));
     case 'recetaPrecios':
       ui.preciosReceta = el.value;
@@ -1250,6 +1294,9 @@ document.addEventListener('change', (ev) => {
     case 'niCarne':
       ui.ni.carne = el.checked;
       return pintarNi();
+    case 'niCarrito':
+      ui.ni.carrito = el.checked;
+      return;
     case 'niPeso':
       ui.ni.peso = el.checked;
       return pintarNi();

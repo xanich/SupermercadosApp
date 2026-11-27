@@ -30,13 +30,14 @@ function prepararIngrediente(e, nombre, modo, carne = false) {
 }
 
 // Suma cantidades a la lista: { ingrediente_id: cantidad } -> filas nuevas de la lista.
-function filasSumadas(e, cantidades) {
+function filasSumadas(e, cantidades, origenes = {}) {
   return Object.entries(cantidades)
     .filter(([id, n]) => n > 0 && e.ingredientes.some((i) => i.id === id))
     .map(([id, n]) => ({
       ingrediente_id: id,
       cantidad: Math.round(((Number(e.lista[id]?.cantidad) || 0) + n) * 1000) / 1000,
       hecho: false,
+      recetas: unirRecetas(e.lista[id]?.recetas, origenes[id]), // de que recetas viene (etiqueta en la lista)
     }));
 }
 
@@ -45,6 +46,15 @@ function datosCompra(c, { fecha, lineas }) {
   const nuevas = lineas || c.lineas;
   const total = Math.round(nuevas.reduce((s, x) => s + (Number(x.coste) || 0), 0) * 100) / 100;
   return { fecha: fecha || c.fecha, lineas: nuevas, total };
+}
+
+// Une listas de recetas de origen sin repetir.
+const unirRecetas = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+
+// Si todo lo que habia en un hueco del menu ya estaba pasado a la lista (para conservarlo al cambiar juntos/separados).
+function huecoPasado(e, dia, comida) {
+  const claves = ['ambos', 'p1', 'p2'].map((q) => `${dia}|${comida}|${q}`).filter((k) => e.menu[k]);
+  return claves.length > 0 && claves.every((k) => e.pasado[k]);
 }
 
 async function cargarJson(url) {
@@ -81,7 +91,7 @@ function crearBase(modo) {
     // recetas: { id: { id, nombre, ingredientes: [{ ingrediente_id, cantidad }] } }
     // menu: { 'dia|comida|quien': receta_id | null }  (dia 0 = lunes ... 6 = domingo; comida: desayuno|comida|cena;
     //   quien: 'ambos' = una receta para los dos, 'p1' / 'p2' = cada persona la suya. Si un hueco tiene p1/p2 es "separado".)
-    estado: { ingredientes: [], elecciones: {}, lista: {}, ajustes: { ...AJUSTES_INICIALES }, candidatos: null, recetas: {}, menu: {}, compras: [] },
+    estado: { ingredientes: [], elecciones: {}, lista: {}, ajustes: { ...AJUSTES_INICIALES }, candidatos: null, recetas: {}, menu: {}, compras: [], pasado: {} }, // pasado: { 'dia|comida|quien': true } = ya pasado a la lista
     faltanTablas: false,
     faltanCompras: false, // sin tabla `compras` en Supabase (falta ejecutar schema.sql)
     necesitaLogin: false,
@@ -110,6 +120,7 @@ export async function crearStoreLocal() {
     e.recetas = guardado.recetas || {};
     e.menu = normalizarMenu(guardado.menu);
     e.compras = guardado.compras || [];
+    e.pasado = guardado.pasado || {};
     e.ajustes = { ...AJUSTES_INICIALES, ...guardado.ajustes };
   } else {
     const ings = (await cargarJson('../data/ingredients.json')) || [];
@@ -134,8 +145,8 @@ export async function crearStoreLocal() {
 
   const guardar = () => {
     try {
-      const { ingredientes, elecciones, lista, ajustes, recetas, menu, compras } = e;
-      localStorage.setItem(CLAVE, JSON.stringify({ ingredientes, elecciones, lista, ajustes, recetas, menu, compras }));
+      const { ingredientes, elecciones, lista, ajustes, recetas, menu, compras, pasado } = e;
+      localStorage.setItem(CLAVE, JSON.stringify({ ingredientes, elecciones, lista, ajustes, recetas, menu, compras, pasado }));
     } catch {
       /* ignorar */
     }
@@ -169,8 +180,15 @@ export async function crearStoreLocal() {
     guardar();
     return fila.id;
   };
-  s.sumarLista = async (cantidades) => {
-    for (const f of filasSumadas(e, cantidades)) e.lista[f.ingrediente_id] = { ...e.lista[f.ingrediente_id], cantidad: f.cantidad, hecho: false };
+  s.sumarLista = async (cantidades, origenes = {}) => {
+    for (const f of filasSumadas(e, cantidades, origenes)) e.lista[f.ingrediente_id] = { ...e.lista[f.ingrediente_id], cantidad: f.cantidad, hecho: false, recetas: f.recetas };
+    guardar();
+  };
+  s.marcarPasado = async (claves, valor = true) => {
+    for (const k of claves) {
+      if (valor) e.pasado[k] = true;
+      else delete e.pasado[k];
+    }
     guardar();
   };
   s.guardarReceta = async ({ id, nombre, personas, ingredientes }) => {
@@ -183,6 +201,7 @@ export async function crearStoreLocal() {
     delete e.recetas[id];
     for (const [k, v] of Object.entries(e.menu)) {
       if (v !== id) continue;
+      delete e.pasado[k];
       if (k.endsWith('|ambos')) delete e.menu[k];
       else e.menu[k] = null; // el hueco separado sigue, sin receta
     }
@@ -192,16 +211,23 @@ export async function crearStoreLocal() {
     const k = `${dia}|${comida}|${quien}`;
     if (recetaId || quien !== 'ambos') e.menu[k] = recetaId || null;
     else delete e.menu[k];
+    delete e.pasado[k]; // otra receta: vuelve a quedar pendiente de pasar
     guardar();
   };
   s.setModoComida = async (dia, comida, separado) => {
     const nuevo = huecoCambiado(e.menu, dia, comida, separado);
-    for (const q of ['ambos', 'p1', 'p2']) delete e.menu[`${dia}|${comida}|${q}`];
-    for (const [q, r] of Object.entries(nuevo)) if (separado || r) e.menu[`${dia}|${comida}|${q}`] = r;
+    const estabaPasado = huecoPasado(e, dia, comida);
+    for (const q of ['ambos', 'p1', 'p2']) { delete e.menu[`${dia}|${comida}|${q}`]; delete e.pasado[`${dia}|${comida}|${q}`]; }
+    for (const [q, r] of Object.entries(nuevo)) {
+      if (!(separado || r)) continue;
+      e.menu[`${dia}|${comida}|${q}`] = r;
+      if (r && estabaPasado) e.pasado[`${dia}|${comida}|${q}`] = true;
+    }
     guardar();
   };
   s.vaciarMenu = async () => {
     e.menu = {};
+    e.pasado = {};
     guardar();
   };
   s.vaciarLista = async () => {
@@ -227,7 +253,7 @@ export async function crearStoreLocal() {
   s.exportar = () => JSON.stringify({ ...e, candidatos: undefined }, null, 1);
   s.importar = (texto) => {
     const d = JSON.parse(texto);
-    Object.assign(e, { ingredientes: d.ingredientes, elecciones: d.elecciones, lista: d.lista, recetas: d.recetas || {}, menu: normalizarMenu(d.menu), compras: d.compras || [] });
+    Object.assign(e, { ingredientes: d.ingredientes, elecciones: d.elecciones, lista: d.lista, recetas: d.recetas || {}, menu: normalizarMenu(d.menu), compras: d.compras || [], pasado: d.pasado || {} });
     e.ajustes = { ...AJUSTES_INICIALES, ...d.ajustes };
     guardar();
   };
@@ -283,6 +309,7 @@ export async function crearStoreSupabase(config) {
       // Solo si la base ya tiene esas columnas (si no, no se mandan al guardar y la lista sigue funcionando).
       ...('tienda_compra' in x ? { tienda_compra: x.tienda_compra ?? null } : {}),
       ...('precio_pagado' in x ? { precio_pagado: x.precio_pagado == null ? null : Number(x.precio_pagado) } : {}),
+      ...('recetas' in x ? { recetas: Array.isArray(x.recetas) ? x.recetas : [] } : {}),
     }]));
     e.ajustes = { ...AJUSTES_INICIALES, ...Object.fromEntries(aju.data.map((x) => [x.clave, x.valor])) };
 
@@ -300,6 +327,7 @@ export async function crearStoreSupabase(config) {
       e.recetas = Object.fromEntries(rec.data.map((r) => [r.id, { id: r.id, nombre: r.nombre, personas: Number(r.personas) === 1 ? 1 : 2, ingredientes: [] }]));
       for (const x of rin.data) e.recetas[x.receta_id]?.ingredientes.push({ ingrediente_id: x.ingrediente_id, cantidad: Number(x.cantidad) });
       e.menu = Object.fromEntries(men.data.map((x) => [`${x.dia}|${x.comida}|${x.quien || 'ambos'}`, x.receta_id ?? null]));
+      e.pasado = Object.fromEntries(men.data.filter((x) => x.pasado && x.receta_id).map((x) => [`${x.dia}|${x.comida}|${x.quien || 'ambos'}`, true]));
     }
     // Compras terminadas: si la tabla aun no existe, el resto sigue funcionando.
     const com = await sb.from('compras').select('*').order('fecha', { ascending: false });
@@ -347,8 +375,8 @@ export async function crearStoreSupabase(config) {
     await recargar();
     return fila.id;
   };
-  s.sumarLista = async (cantidades) => {
-    const filas = filasSumadas(e, cantidades);
+  s.sumarLista = async (cantidades, origenes = {}) => {
+    const filas = filasSumadas(e, cantidades, origenes);
     if (!filas.length) return;
     const { error } = await sb.from('lista').upsert(filas);
     if (error) throw error;
@@ -377,7 +405,7 @@ export async function crearStoreSupabase(config) {
   s.setMenu = async (dia, comida, quien, recetaId) => {
     comprobarTablas();
     const r = recetaId || quien !== 'ambos'
-      ? await sb.from('menu').upsert({ dia, comida, quien, receta_id: recetaId || null }, { onConflict: 'dia,comida,quien' })
+      ? await sb.from('menu').upsert({ dia, comida, quien, receta_id: recetaId || null, pasado: false }, { onConflict: 'dia,comida,quien' })
       : await sb.from('menu').delete().eq('dia', dia).eq('comida', comida).eq('quien', quien);
     if (r.error) throw r.error;
     await recargar();
@@ -385,11 +413,12 @@ export async function crearStoreSupabase(config) {
   s.setModoComida = async (dia, comida, separado) => {
     comprobarTablas();
     const nuevo = huecoCambiado(e.menu, dia, comida, separado);
+    const estabaPasado = huecoPasado(e, dia, comida);
     const del = await sb.from('menu').delete().eq('dia', dia).eq('comida', comida);
     if (del.error) throw del.error;
     const filas = Object.entries(nuevo)
       .filter(([, r]) => separado || r)
-      .map(([quien, r]) => ({ dia, comida, quien, receta_id: r }));
+      .map(([quien, r]) => ({ dia, comida, quien, receta_id: r, pasado: Boolean(r && estabaPasado) }));
     if (filas.length) {
       const ins = await sb.from('menu').upsert(filas, { onConflict: 'dia,comida,quien' });
       if (ins.error) throw ins.error;
@@ -425,6 +454,18 @@ export async function crearStoreSupabase(config) {
   s.borrarCompra = async (id) => {
     comprobarCompras();
     const { error } = await sb.from('compras').delete().eq('id', id);
+    if (error) throw error;
+    await recargar();
+  };
+  // Marca (o desmarca) huecos del menu como ya pasados a la lista; lo ven los dos moviles.
+  s.marcarPasado = async (claves, valor = true) => {
+    comprobarTablas();
+    const filas = claves.filter((k) => k in e.menu).map((k) => {
+      const [dia, comida, quien] = k.split('|');
+      return { dia: Number(dia), comida, quien, receta_id: e.menu[k] ?? null, pasado: valor };
+    });
+    if (!filas.length) return;
+    const { error } = await sb.from('menu').upsert(filas, { onConflict: 'dia,comida,quien' });
     if (error) throw error;
     await recargar();
   };

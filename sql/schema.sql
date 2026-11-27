@@ -57,6 +57,9 @@ create table if not exists lista (
 alter table lista add column if not exists tienda_compra text;
 alter table lista add column if not exists precio_pagado numeric(8,2);
 
+-- De que receta(s) viene cada linea de la lista (ids de receta), para la etiqueta de la lista.
+alter table lista add column if not exists recetas jsonb not null default '[]';
+
 -- Compras terminadas: fecha, total y las lineas (ingrediente, cantidad, tienda, precio, coste).
 create table if not exists compras (
   id     uuid primary key default gen_random_uuid(),
@@ -127,6 +130,9 @@ begin
       'create policy "solo_autenticados" on %I for all to authenticated using (true) with check (true)', t);
   end loop;
 end $$;
+
+-- Huecos del menu ya pasados a la lista (compartido entre los dos moviles, para no repetirlos).
+alter table menu add column if not exists pasado boolean not null default false;
 
 -- Para ver los cambios en tiempo real en los dos moviles.
 -- (Se puede ejecutar el archivo varias veces: solo añade las tablas que falten.)

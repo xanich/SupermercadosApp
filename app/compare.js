@@ -187,6 +187,21 @@ export function sumarRecetas(partes, recetas, ingredientes) {
   return total;
 }
 
+/**
+ * De que receta(s) viene cada ingrediente: { ingrediente_id: [receta_id, ...] } (sin repetidos).
+ * partes: [{ receta_id, factor }] · recetas: { id: { ingredientes: [{ingrediente_id, cantidad}] } }
+ */
+export function origenesRecetas(partes, recetas) {
+  const por = {};
+  for (const { receta_id } of partes) {
+    for (const x of recetas[receta_id]?.ingredientes || []) {
+      const l = (por[x.ingrediente_id] ||= []);
+      if (!l.includes(receta_id)) l.push(receta_id);
+    }
+  }
+  return por;
+}
+
 export function diasDesde(iso, ahora = Date.now()) {
   if (!iso) return null;
   return Math.floor((ahora - new Date(iso).getTime()) / 86400000);

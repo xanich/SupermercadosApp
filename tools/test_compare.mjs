@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista } from '../app/compare.js';
+import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, origenesRecetas } from '../app/compare.js';
 
 const e = (precio, extra = {}) => ({ precio, precio_unidad: null, unidad: null, ...extra });
 const el = {
@@ -117,6 +117,13 @@ assert.equal(de('dia').faltan, 2); // pollo y sal
   const rm = repartirLista(items('a', 'b', 'c'), el, ['eroski', 'dia', 'bm'], 1);
   assert.deepEqual(rm.evitadas, ['dia']);
   assert.ok(rm.extraPorMin > 0);
+}
+
+// De que receta viene cada ingrediente (sin repetir).
+{
+  const recs = { r1: { ingredientes: [{ ingrediente_id: 'a' }, { ingrediente_id: 'b' }] }, r2: { ingredientes: [{ ingrediente_id: 'a' }] } };
+  const o = origenesRecetas([{ receta_id: 'r1', factor: 1 }, { receta_id: 'r2', factor: 1 }, { receta_id: 'r1', factor: 2 }], recs);
+  assert.deepEqual(o, { a: ['r1', 'r2'], b: ['r1'] });
 }
 
 // La version del service worker (cache) debe coincidir con la de config.js.
