@@ -1370,5 +1370,19 @@ document.addEventListener('input', (ev) => {
     setTimeout(() => { pendiente = false; render(); }, 0);
   });
   irA(location.hash.slice(1));
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // Al salir una version nueva, la app se recarga sola (si estás editando algo, al cerrar la hoja).
+    const habiaSW = Boolean(navigator.serviceWorker.controller);
+    let recargando = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!habiaSW || recargando) return;
+      const recargar = () => { recargando = true; location.reload(); };
+      if (hoja.open) hoja.addEventListener('close', recargar, { once: true });
+      else recargar();
+    });
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // Busca una version nueva cada vez que vuelves a la app.
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
 })();

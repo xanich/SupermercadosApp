@@ -1,6 +1,6 @@
 // Service worker minimo: guarda la "carcasa" de la app para abrirla rapido y sin conexion.
 // Los datos (precios) siempre se piden a la red primero.
-const CACHE = 'compra-1.3.0';
+const CACHE = 'compra-1.3.1';
 const ARCHIVOS = ['./', 'index.html', 'styles.css', 'app.js', 'store.js', 'compare.js', 'config.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (ev) => {
@@ -17,9 +17,10 @@ self.addEventListener('activate', (ev) => {
 self.addEventListener('fetch', (ev) => {
   const { request } = ev;
   if (request.method !== 'GET' || new URL(request.url).origin !== location.origin) return;
-  // Red primero; si no hay conexion, lo ultimo guardado.
+  // Red primero (siempre revalidando, para no recibir una copia vieja de la cache del navegador);
+  // si no hay conexion, lo ultimo guardado.
   ev.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-cache' })
       .then((res) => {
         const copia = res.clone();
         caches.open(CACHE).then((c) => c.put(request, copia));
