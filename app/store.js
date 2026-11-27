@@ -1,5 +1,5 @@
 // Almacenamiento: modo local (localStorage, para probar) o Supabase (compartido entre moviles).
-import { TIENDAS } from './compare.js';
+import { TIENDAS, sumarOrigenes } from './compare.js';
 
 const AJUSTES_INICIALES = {
   tiendas: TIENDAS.map((t) => t.id),
@@ -37,7 +37,7 @@ function filasSumadas(e, cantidades, origenes = {}) {
       ingrediente_id: id,
       cantidad: Math.round(((Number(e.lista[id]?.cantidad) || 0) + n) * 1000) / 1000,
       hecho: false,
-      recetas: unirRecetas(e.lista[id]?.recetas, origenes[id]), // de que recetas viene (etiqueta en la lista)
+      recetas: sumarOrigenes(e.lista[id]?.recetas, origenes[id]), // { receta: cantidad que aporta } (etiqueta en la lista)
     }));
 }
 
@@ -47,9 +47,6 @@ function datosCompra(c, { fecha, lineas }) {
   const total = Math.round(nuevas.reduce((s, x) => s + (Number(x.coste) || 0), 0) * 100) / 100;
   return { fecha: fecha || c.fecha, lineas: nuevas, total };
 }
-
-// Une listas de recetas de origen sin repetir.
-const unirRecetas = (a, b) => [...new Set([...(a || []), ...(b || [])])];
 
 // Si todo lo que habia en un hueco del menu ya estaba pasado a la lista (para conservarlo al cambiar juntos/separados).
 function huecoPasado(e, dia, comida) {
@@ -184,6 +181,12 @@ export async function crearStoreLocal() {
     for (const f of filasSumadas(e, cantidades, origenes)) e.lista[f.ingrediente_id] = { ...e.lista[f.ingrediente_id], cantidad: f.cantidad, hecho: false, recetas: f.recetas };
     guardar();
   };
+  // Cambios de golpe en la lista: borrar lineas y cambiar otras ({ id: { cantidad, recetas } }).
+  s.cambiarLista = async ({ borrar = [], poner = {} }) => {
+    for (const id of borrar) delete e.lista[id];
+    for (const [id, c] of Object.entries(poner)) if (e.lista[id]) Object.assign(e.lista[id], c);
+    guardar();
+  };
   s.marcarPasado = async (claves, valor = true) => {
     for (const k of claves) {
       if (valor) e.pasado[k] = true;
@@ -309,7 +312,7 @@ export async function crearStoreSupabase(config) {
       // Solo si la base ya tiene esas columnas (si no, no se mandan al guardar y la lista sigue funcionando).
       ...('tienda_compra' in x ? { tienda_compra: x.tienda_compra ?? null } : {}),
       ...('precio_pagado' in x ? { precio_pagado: x.precio_pagado == null ? null : Number(x.precio_pagado) } : {}),
-      ...('recetas' in x ? { recetas: Array.isArray(x.recetas) ? x.recetas : [] } : {}),
+      ...('recetas' in x ? { recetas: x.recetas ?? {} } : {}),
     }]));
     e.ajustes = { ...AJUSTES_INICIALES, ...Object.fromEntries(aju.data.map((x) => [x.clave, x.valor])) };
 
@@ -455,6 +458,18 @@ export async function crearStoreSupabase(config) {
     comprobarCompras();
     const { error } = await sb.from('compras').delete().eq('id', id);
     if (error) throw error;
+    await recargar();
+  };
+  s.cambiarLista = async ({ borrar = [], poner = {} }) => {
+    if (borrar.length) {
+      const d = await sb.from('lista').delete().in('ingrediente_id', borrar);
+      if (d.error) throw d.error;
+    }
+    const filas = Object.entries(poner).filter(([id]) => e.lista[id]).map(([id, c]) => ({ ...e.lista[id], ...c, ingrediente_id: id }));
+    if (filas.length) {
+      const u = await sb.from('lista').upsert(filas);
+      if (u.error) throw u.error;
+    }
     await recargar();
   };
   // Marca (o desmarca) huecos del menu como ya pasados a la lista; lo ven los dos moviles.

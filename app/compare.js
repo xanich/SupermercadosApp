@@ -187,19 +187,73 @@ export function sumarRecetas(partes, recetas, ingredientes) {
   return total;
 }
 
+const r3 = (n) => Math.round(n * 1000) / 1000;
+
 /**
- * De que receta(s) viene cada ingrediente: { ingrediente_id: [receta_id, ...] } (sin repetidos).
+ * De donde viene cada linea de la lista: { receta_id: cantidad que aporta esa receta }.
+ * (Las versiones 1.3.x guardaban solo una lista de ids: se leen como cantidad desconocida, null.)
+ */
+export function normalizarOrigen(v) {
+  if (Array.isArray(v)) return Object.fromEntries(v.map((id) => [id, null]));
+  return v && typeof v === 'object' ? { ...v } : {};
+}
+
+/**
+ * Cuanto aporta cada receta a cada ingrediente: { ingrediente_id: { receta_id: cantidad } }.
  * partes: [{ receta_id, factor }] · recetas: { id: { ingredientes: [{ingrediente_id, cantidad}] } }
  */
-export function origenesRecetas(partes, recetas) {
+export function aportesRecetas(partes, recetas) {
   const por = {};
-  for (const { receta_id } of partes) {
+  for (const { receta_id, factor } of partes) {
     for (const x of recetas[receta_id]?.ingredientes || []) {
-      const l = (por[x.ingrediente_id] ||= []);
-      if (!l.includes(receta_id)) l.push(receta_id);
+      const o = (por[x.ingrediente_id] ||= {});
+      o[receta_id] = r3((o[receta_id] || 0) + Number(x.cantidad) * factor);
     }
   }
   return por;
+}
+
+// Suma dos origenes (lo que ya habia en la linea y lo nuevo que se pasa).
+export function sumarOrigenes(a, b) {
+  const r = normalizarOrigen(a);
+  for (const [id, n] of Object.entries(normalizarOrigen(b))) {
+    r[id] = r[id] == null || n == null ? (n ?? r[id] ?? null) : r3(r[id] + n);
+  }
+  return r;
+}
+
+/**
+ * Quita de la lista lo que viene de recetas.
+ * lista: { ingrediente_id: { cantidad, recetas } } · modos: { ingrediente_id: 'peso' | 'unidad' }
+ * quitar: Set de receta_id, o null para quitar todas las recetas (se quedan las lineas añadidas a mano).
+ * Devuelve { borrar: [ids], poner: { id: { cantidad, recetas } } }.
+ * Si una linea tenia cantidad extra puesta a mano, esa cantidad se conserva; si quedan otras recetas,
+ * la linea se queda con lo que aportan ellas.
+ */
+export function quitarOrigen(lista, modos, quitar = null) {
+  const borrar = [];
+  const poner = {};
+  for (const [id, v] of Object.entries(lista)) {
+    const origen = normalizarOrigen(v.recetas);
+    const claves = Object.keys(origen);
+    const fuera = claves.filter((r) => !quitar || quitar.has(r));
+    if (!fuera.length) continue;
+    const quedan = Object.fromEntries(claves.filter((r) => !fuera.includes(r)).map((r) => [r, origen[r]]));
+    const redondear = (n) => (modos[id] === 'peso' ? r3(n) : Math.ceil(n - 1e-9));
+    let cantidad;
+    if (fuera.some((r) => origen[r] == null) || Object.values(quedan).some((n) => n == null)) {
+      // Sin saber cuanto aportaba cada receta: si no queda ninguna, la linea entera era de ellas.
+      cantidad = Object.keys(quedan).length ? Number(v.cantidad) : 0;
+    } else {
+      const total = Object.values(origen).reduce((s, n) => s + n, 0);
+      const resto = Object.values(quedan).reduce((s, n) => s + n, 0);
+      const extra = Math.max(0, Number(v.cantidad) - redondear(total));
+      cantidad = r3((resto > 0 ? redondear(resto) : 0) + extra);
+    }
+    if (cantidad > 0) poner[id] = { cantidad, recetas: quedan };
+    else borrar.push(id);
+  }
+  return { borrar, poner };
 }
 
 export function diasDesde(iso, ahora = Date.now()) {

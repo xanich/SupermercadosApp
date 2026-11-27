@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, origenesRecetas } from '../app/compare.js';
+import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, aportesRecetas, sumarOrigenes, quitarOrigen } from '../app/compare.js';
 
 const e = (precio, extra = {}) => ({ precio, precio_unidad: null, unidad: null, ...extra });
 const el = {
@@ -119,11 +119,38 @@ assert.equal(de('dia').faltan, 2); // pollo y sal
   assert.ok(rm.extraPorMin > 0);
 }
 
-// De que receta viene cada ingrediente (sin repetir).
+// Cuanto aporta cada receta a cada ingrediente, y como se quita de la lista lo de una receta.
 {
-  const recs = { r1: { ingredientes: [{ ingrediente_id: 'a' }, { ingrediente_id: 'b' }] }, r2: { ingredientes: [{ ingrediente_id: 'a' }] } };
-  const o = origenesRecetas([{ receta_id: 'r1', factor: 1 }, { receta_id: 'r2', factor: 1 }, { receta_id: 'r1', factor: 2 }], recs);
-  assert.deepEqual(o, { a: ['r1', 'r2'], b: ['r1'] });
+  const recs = { r1: { ingredientes: [{ ingrediente_id: 'a', cantidad: 1 }, { ingrediente_id: 'b', cantidad: 1 }] }, r2: { ingredientes: [{ ingrediente_id: 'a', cantidad: 2 }] } };
+  const o = aportesRecetas([{ receta_id: 'r1', factor: 1 }, { receta_id: 'r2', factor: 1 }, { receta_id: 'r1', factor: 2 }], recs);
+  assert.deepEqual(o, { a: { r1: 3, r2: 2 }, b: { r1: 3 } });
+  assert.deepEqual(sumarOrigenes({ r1: 1 }, { r1: 2, r2: 1 }), { r1: 3, r2: 1 });
+  assert.deepEqual(sumarOrigenes(['r1'], { r2: 1 }), { r1: null, r2: 1 }); // version 1.3.x: sin cantidades
+
+  const modos = { a: 'unidad', b: 'unidad', c: 'unidad', d: 'unidad', e: 'unidad', g: 'peso', x: 'unidad' };
+  const lista = {
+    a: { cantidad: 5, recetas: { r1: 3, r2: 2 } },
+    b: { cantidad: 3, recetas: { r1: 3 } },
+    c: { cantidad: 2 },                              // añadido a mano
+    d: { cantidad: 7, recetas: { r1: 3 } },          // 3 de la receta + 4 a mano
+    e: { cantidad: 2, recetas: ['r1'] },             // version 1.3.x
+    g: { cantidad: 0.75, recetas: { r1: 0.5, r2: 0.25 } },
+    x: { cantidad: 3, recetas: { r1: 1.5, r2: 1.4 } }, // 2,9 redondeado a 3
+  };
+  let q = quitarOrigen(lista, modos, new Set(['r1']));
+  assert.deepEqual(q.borrar.sort(), ['b', 'e']);
+  assert.deepEqual(q.poner.a, { cantidad: 2, recetas: { r2: 2 } });
+  assert.deepEqual(q.poner.d, { cantidad: 4, recetas: {} });    // se conserva lo puesto a mano
+  assert.deepEqual(q.poner.g, { cantidad: 0.25, recetas: { r2: 0.25 } });
+  assert.deepEqual(q.poner.x, { cantidad: 2, recetas: { r2: 1.4 } });
+  assert.ok(!('c' in q.poner) && !q.borrar.includes('c'));        // a mano: intacto
+  // Quitar todas las recetas: solo quedan las lineas a mano y la parte a mano de las mixtas.
+  q = quitarOrigen(lista, modos, null);
+  assert.deepEqual(q.borrar.sort(), ['a', 'b', 'e', 'g', 'x']);
+  assert.deepEqual(q.poner, { d: { cantidad: 4, recetas: {} } });
+  // Una receta que no esta en la lista no cambia nada.
+  q = quitarOrigen(lista, modos, new Set(['zzz']));
+  assert.deepEqual(q, { borrar: [], poner: {} });
 }
 
 // La version del service worker (cache) debe coincidir con la de config.js.

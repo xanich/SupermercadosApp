@@ -1,6 +1,6 @@
 import { config, VERSION } from './config.js';
 import { crearStoreLocal, crearStoreSupabase } from './store.js';
-import { TIENDAS, nombreTienda, asignar, repartirLista, origenesRecetas, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo } from './compare.js';
+import { TIENDAS, nombreTienda, asignar, repartirLista, aportesRecetas, normalizarOrigen, quitarOrigen, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo } from './compare.js';
 
 const $ = (s) => document.querySelector(s);
 const vista = $('#vista');
@@ -179,11 +179,76 @@ function chipAhorroMin(ajustes, enHero = false) {
 }
 
 // Etiqueta con la(s) receta(s) de las que viene el producto (solo si se pasó desde el menú o una receta).
+// Cada etiqueta es un botón: al pulsarla se ofrece quitar de la lista lo de esa receta.
 function etqRecetas(x) {
-  const nombres = (x.recetas || []).map((id) => store.estado.recetas[id]?.nombre).filter(Boolean);
-  if (!nombres.length) return '';
-  const mas = nombres.length > 2 ? ` +${nombres.length - 2}` : '';
-  return `<span class="etq rec" title="${esc(nombres.join(', '))}">${esc(nombres.slice(0, 2).join(' · '))}${mas}</span>`;
+  return Object.keys(normalizarOrigen(x.recetas)).filter((id) => store.estado.recetas[id]).map((id) => {
+    const nombre = store.estado.recetas[id].nombre;
+    return `<button class="etq rec" data-acc="quitarReceta" data-r="${esc(id)}" aria-label="Viene de la receta ${esc(nombre)}. Pulsa para quitar de la lista lo de esa receta">${esc(nombre)}</button>`;
+  }).join('');
+}
+
+// Cuántos productos se quitarían y cuáles cambiarían de cantidad al quitar lo de unas recetas (null = todas).
+function previsionQuitar(sel) {
+  const { lista, ingredientes } = store.estado;
+  const modos = Object.fromEntries(ingredientes.map((i) => [i.id, i.modo]));
+  const c = quitarOrigen(lista, modos, sel);
+  const nombres = (ids) => ids.map((id) => ingrediente(id)?.nombre).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+  const reducidos = Object.keys(c.poner).filter((id) => Number(lista[id].cantidad) !== c.poner[id].cantidad);
+  return { cambio: c, quitan: nombres(c.borrar), reducen: nombres(reducidos) };
+}
+
+// Quita de la lista lo que viene de esas recetas (null = todas) y deja sus huecos del menú otra vez pendientes de pasar.
+async function quitarRecetas(sel) {
+  const { menu, pasado } = store.estado;
+  const { cambio } = previsionQuitar(sel);
+  await store.cambiarLista(cambio);
+  const claves = Object.keys(pasado).filter((k) => !sel || sel.has(menu[k]));
+  if (claves.length) await store.marcarPasado(claves, false);
+}
+
+function abrirQuitarReceta(rid) {
+  const r = store.estado.recetas[rid];
+  if (!r) return;
+  const p = previsionQuitar(new Set([rid]));
+  ui.hoja = 'quitarReceta';
+  ui.qr = { rid };
+  hoja.innerHTML = `<div class="hoja-int">
+    <div class="hoja-cab"><h2>Quitar «${esc(r.nombre)}»</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="hoja-lista">
+      ${p.quitan.length ? `<p><strong>Salen de la lista (${p.quitan.length}):</strong> ${esc(p.quitan.join(', '))}</p>` : ''}
+      ${p.reducen.length ? `<p><strong>Se quedan con menos cantidad</strong> porque los usan otras recetas o los añadisteis a mano: ${esc(p.reducen.join(', '))}</p>` : ''}
+      ${!p.quitan.length && !p.reducen.length ? '<p class="suave">No hay nada de esta receta en la lista.</p>' : ''}
+      <p class="suave">Lo que añadisteis a mano no se toca. Los días del menú con esta receta vuelven a quedar pendientes de pasar.</p></div>
+    <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button>
+      <button class="primario" data-acc="quitarRecetaOk" data-r="${esc(rid)}" ${p.quitan.length || p.reducen.length ? '' : 'disabled'}>Quitar de la lista</button></div></div>`;
+  hoja.showModal();
+}
+
+// «Vaciar lista»: dos formas (solo lo que viene de recetas, o todo) y quitar una receta concreta.
+function abrirVaciar() {
+  const { lista, recetas } = store.estado;
+  const n = Object.keys(lista).length;
+  if (!n) return avisar('La lista ya está vacía');
+  const todas = previsionQuitar(null);
+  const nRec = todas.quitan.length + todas.reducen.length;
+  const usadas = [...new Set(Object.values(lista).flatMap((v) => Object.keys(normalizarOrigen(v.recetas))))].filter((id) => recetas[id]);
+  ui.hoja = 'vaciar';
+  hoja.innerHTML = `<div class="hoja-int">
+    <div class="hoja-cab"><h2>Vaciar la lista</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="hoja-lista">
+      <p class="suave">Se vacía también en el móvil del otro.</p>
+      <button class="ancho-b" data-acc="vaciarRecetas" ${nRec ? '' : 'disabled'}><strong>Quitar lo que viene de recetas</strong>
+        <span class="suave">${nRec ? `${nRec} ${nRec === 1 ? 'producto' : 'productos'}. Se quedan los ${n - todas.quitan.length} que no vienen de recetas, o que añadisteis a mano.` : 'Ningún producto de la lista viene de una receta.'}</span></button>
+      ${usadas.length ? `<p class="suave sec-v">O quitar solo una receta:</p>${usadas.map((id) => {
+        const p = previsionQuitar(new Set([id]));
+        const m = p.quitan.length + p.reducen.length;
+        return `<button class="ancho-b" data-acc="quitarReceta" data-r="${esc(id)}"><strong>${esc(recetas[id].nombre)}</strong>
+          <span class="suave">${m} ${m === 1 ? 'producto' : 'productos'}</span></button>`;
+      }).join('')}` : ''}
+      <button class="ancho-b peligro" data-acc="vaciarTodo"><strong>Vaciar toda la lista</strong><span class="suave">Los ${n} ${n === 1 ? 'producto' : 'productos'}, vengan de donde vengan.</span></button>
+    </div>
+    <button data-acc="cerrar">Cancelar</button></div>`;
+  hoja.showModal();
 }
 
 function detalleUnidad(x) {
@@ -425,7 +490,7 @@ const pendientesMenu = (huecos = huecosMenu()) => huecos.filter((x) => !store.es
 // Suma los huecos a la lista (con la receta de origen de cada producto) y los marca como pasados.
 async function pasarALista(huecos) {
   const { recetas, ingredientes } = store.estado;
-  await store.sumarLista(sumarRecetas(huecos, recetas, ingredientes), origenesRecetas(huecos, recetas));
+  await store.sumarLista(sumarRecetas(huecos, recetas, ingredientes), aportesRecetas(huecos, recetas));
   await store.marcarPasado(huecos.map(claveHueco));
 }
 
@@ -897,7 +962,7 @@ hoja.addEventListener('close', () => {
   hoja.style.marginBottom = '';
   hoja.style.removeProperty('--hmax');
   if (hoja.open) return; // evento tardío de una hoja anterior: ya se ha abierto otra y no hay que borrar su estado
-  ui.hoja = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null;
+  ui.hoja = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null; ui.qr = null;
 });
 
 document.addEventListener('click', (ev) => {
@@ -1028,15 +1093,30 @@ document.addEventListener('click', (ev) => {
       return accion(async () => {
         for (const [k, v] of Object.entries(lista)) if (v.hecho) await store.setLista(k, null);
       });
-    case 'vaciarLista': {
-      const n = Object.keys(lista).length;
-      if (!n) return avisar('La lista ya está vacía');
-      if (!confirm(`Se quitarán los ${n} ${n === 1 ? 'producto' : 'productos'} de la lista, también en el móvil del otro. ¿Seguro?`)) return;
+    case 'vaciarLista': return abrirVaciar();
+    case 'quitarReceta': return abrirQuitarReceta(b.dataset.r);
+    case 'quitarRecetaOk': {
+      const r = store.estado.recetas[b.dataset.r];
       return accion(async () => {
-        await store.vaciarLista();
-        avisar('Lista vaciada');
+        await quitarRecetas(new Set([b.dataset.r]));
+        hoja.close();
+        avisar(`Quitado de la lista lo de «${r?.nombre ?? 'la receta'}»`);
       });
     }
+    case 'vaciarRecetas':
+      return accion(async () => {
+        await quitarRecetas(null);
+        hoja.close();
+        avisar('Quitado de la lista lo que venía de recetas');
+      });
+    case 'vaciarTodo':
+      return accion(async () => {
+        const claves = Object.keys(store.estado.pasado);
+        await store.vaciarLista();
+        if (claves.length) await store.marcarPasado(claves, false);
+        hoja.close();
+        avisar('Lista vaciada');
+      });
     case 'modoPrecios': ui.preciosModo = b.dataset.modo; return render();
     case 'nuevoIng': return abrirNuevoIng();
     case 'crearRapido': return abrirNuevoIng(b.dataset.nombre, true);
@@ -1175,7 +1255,7 @@ document.addEventListener('click', (ev) => {
       const r = store.estado.recetas[id];
       return accion(async () => {
         const partes = [{ receta_id: id, factor: 1 }];
-        await store.sumarLista(sumarRecetas(partes, store.estado.recetas, store.estado.ingredientes), origenesRecetas(partes, store.estado.recetas));
+        await store.sumarLista(sumarRecetas(partes, store.estado.recetas, store.estado.ingredientes), aportesRecetas(partes, store.estado.recetas));
         avisar(`Ingredientes de «${r.nombre}» añadidos a la lista`);
       });
     }
