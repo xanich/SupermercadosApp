@@ -61,7 +61,7 @@ let store;
 const ui = {
   tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
-  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null, actualizando: false,
+  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null, actualizando: false, rev: null,
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -156,7 +156,7 @@ function vistaLista() {
 
   if (antiguos > 0) {
     h += `<div class="aviso"><span>${antiguos} ${antiguos === 1 ? 'precio sin actualizar' : 'precios sin actualizar'}</span>
-      <button data-acc="ir" data-tab="precios" data-modo="lista">Actualizar</button></div>`;
+      <button data-acc="revisarPrecios" data-modo="lista">Revisar</button></div>`;
   }
 
   if (r.evitadas.length) {
@@ -380,15 +380,95 @@ function resumenCosteReceta(receta, items) {
 
 // Botón para refrescar de golpe los precios de BM y Eroski que se actualizan solos (solo con Supabase).
 function botonActualizar() {
-  if (!store.actualizarPrecios) return '';
+  const nRev = colaAntiguos(ui.preciosModo).length;
+  const revisar = nRev ? `<button class="primario" data-acc="revisarPrecios">Revisar precios antiguos (${nRev})</button>` : '';
   const { elecciones, ajustes } = store.estado;
-  const n = Object.values(elecciones).filter((e) => e.origen === 'auto').length;
-  if (!n) return '';
+  const n = store.actualizarPrecios ? Object.values(elecciones).filter((e) => e.origen === 'auto').length : 0;
+  if (!n) return revisar ? `<div class="actualizar">${revisar}</div>` : '';
   const ult = ajustes.ultimaActualizacionPrecios ? new Date(ajustes.ultimaActualizacionPrecios).getTime() : 0;
   const min = ult ? Math.max(0, Math.round((Date.now() - ult) / 60000)) : null;
   const cuando = min == null ? 'Aún no se ha actualizado desde la app.' : min < 1 ? 'Actualizado ahora mismo.' : min < 60 ? `Última vez: hace ${min} min.` : `Última vez: hace ${Math.round(min / 60)} h.`;
-  return `<div class="actualizar"><button data-acc="actualizarPrecios" ${ui.actualizando ? 'disabled' : ''}>${ui.actualizando ? 'Actualizando…' : `Actualizar precios automáticos (${n})`}</button>
+  return `<div class="actualizar">${revisar}<button data-acc="actualizarPrecios" ${ui.actualizando ? 'disabled' : ''}>${ui.actualizando ? 'Actualizando…' : `Actualizar precios automáticos (${n})`}</button>
     <span class="suave">${ui.actualizando ? 'Puede tardar un minuto.' : cuando}</span></div>`;
+}
+
+// ------------------------------------------------------------------ revisar precios uno a uno
+// Productos y tiendas cuyo precio hay que mirar a mano: los de las tiendas que no se leen solas,
+// con el precio antiguo (o sin precio, si el producto está en la lista).
+function colaAntiguos(modo) {
+  const { ingredientes, elecciones, ajustes, recetas } = store.estado;
+  const dias = Number(ajustes.diasCaducidad) || 7;
+  const enLista = new Set(Object.keys(store.estado.lista));
+  let ids;
+  if (modo === 'todos') ids = ingredientes.map((i) => i.id);
+  else if (modo === 'receta') {
+    const r = recetas[ui.preciosReceta] || recetasOrdenadas()[0];
+    ids = (r?.ingredientes || []).map((x) => x.ingrediente_id);
+  } else ids = [...enLista];
+  const cola = [];
+  for (const id of ids) {
+    const ing = ingrediente(id);
+    if (!ing) continue;
+    for (const t of tiendasDe(ing, ajustes.tiendas)) {
+      const e = elecciones[`${id}|${t}`];
+      if (e?.origen === 'auto' && e.precio != null) continue; // ese se actualiza con el botón
+      if (e?.precio == null ? enLista.has(id) : esAntiguo(e, dias)) cola.push({ id, t });
+    }
+  }
+  return cola.sort((a, b) => ingrediente(a.id).nombre.localeCompare(ingrediente(b.id).nombre, 'es') || a.t.localeCompare(b.t));
+}
+
+// Tras guardar una compra: lo comprado en tiendas sin lectura automática, para confirmar o corregir el precio.
+function colaTrasCompra(lineas) {
+  const { elecciones } = store.estado;
+  const cola = [];
+  for (const l of lineas) {
+    if (!l.tienda || l.precio == null) continue;
+    const e = elecciones[`${l.ingrediente_id}|${l.tienda}`];
+    if (!e || e.origen === 'auto') continue;
+    const distinto = e.precio == null || Math.abs(Number(e.precio) - Number(l.precio)) >= 0.005;
+    if (distinto || diasDesde(e.actualizado) !== 0) cola.push({ id: l.ingrediente_id, t: l.tienda, pagado: Number(l.precio) });
+  }
+  return cola;
+}
+
+function abrirRevision(cola, titulo, intro = '') {
+  ui.rev = { cola, i: 0, titulo, intro, guardados: 0, iguales: 0, saltados: 0 };
+  ui.hoja = 'rev';
+  pintarRevision();
+  if (!hoja.open) hoja.showModal();
+}
+
+function pintarRevision() {
+  const r = ui.rev;
+  if (!r) return;
+  const cab = `<div class="hoja-cab"><h2>${esc(r.titulo)}</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>`;
+  if (r.i >= r.cola.length) {
+    hoja.innerHTML = `<div class="hoja-int">${cab}<div class="hoja-lista">
+      <p><strong>Hecho.</strong> ${r.guardados} ${r.guardados === 1 ? 'precio cambiado' : 'precios cambiados'}, ${r.iguales} ${r.iguales === 1 ? 'confirmado igual' : 'confirmados igual'}${r.saltados ? `, ${r.saltados} sin tocar` : ''}.</p></div>
+      <div class="hoja-pie"><button class="primario" data-acc="cerrar">Cerrar</button></div></div>`;
+    return;
+  }
+  const { id, t, pagado } = r.cola[r.i];
+  const ing = ingrediente(id);
+  const e = store.estado.elecciones[`${id}|${t}`];
+  const peso = ing.modo === 'peso';
+  const valor = pagado ?? e?.precio;
+  const enlace = enlaceTienda(t, ing.consulta, e);
+  hoja.innerHTML = `<div class="hoja-int">${cab}
+    <div class="hoja-lista">
+      ${r.intro ? `<p class="suave">${esc(r.intro)}</p>` : ''}
+      <p class="suave">${r.i + 1} de ${r.cola.length}</p>
+      <p class="rev-nombre"><strong>${esc(ing.nombre)}</strong> ${punto(t)}${esc(nombreTienda(t))}</p>
+      <p class="suave">${e?.precio != null ? `En la app: ${euro.format(e.precio)}${peso ? '/kg' : ''} · ${e.actualizado ? `hace ${Math.max(0, diasDesde(e.actualizado))} d` : 'del Excel'}` : 'Sin precio todavía'}${pagado != null && e?.precio != null && Math.abs(pagado - Number(e.precio)) >= 0.005 ? ` · Pagaste ${euro.format(pagado)}` : ''}</p>
+      ${enlace ? `<p><a class="boton-enlace" href="${esc(enlace)}" target="_blank" rel="noopener">Buscar en la web de ${esc(nombreTienda(t))} ↗</a></p>` : ''}
+      <label class="campo"><span>Precio ${peso ? '(€/kg)' : '(€ por unidad)'}</span>
+        <input type="text" inputmode="decimal" id="revPrecio" autocomplete="off" placeholder="Sin precio" value="${valor != null ? Number(valor).toFixed(2).replace('.', ',') : ''}"></label></div>
+    <div class="hoja-pie"><button data-acc="revSaltar">Saltar</button>
+      ${e?.precio != null && pagado == null ? '<button data-acc="revIgual">Sigue igual</button>' : ''}
+      <button class="primario" data-acc="revGuardar">Guardar y siguiente</button></div></div>`;
+  const campo = $('#revPrecio');
+  if (campo) setTimeout(() => { campo.focus(); campo.select(); }, 50);
 }
 
 function vistaPrecios() {
@@ -499,6 +579,7 @@ function vistaProductos() {
       const e = elecciones[`${ing.id}|${t}`];
       const hayCand = candidatos?.ingredientes?.[ing.id]?.[t]?.length;
       h += `<div class="fila-prod"><div class="arriba"><span class="t">${punto(t)}${nombreTienda(t)}</span>
+          ${enlaceTienda(t, ing.consulta, e) ? `<a class="mini suave-b enlace-web" href="${esc(enlaceTienda(t, ing.consulta, e))}" target="_blank" rel="noopener" aria-label="Buscar ${esc(ing.nombre)} en la web de ${nombreTienda(t)}">Buscar en la web ↗</a>` : ''}
           ${AUTO.has(t) && hayCand ? `<button class="mini" data-acc="elegir" data-id="${esc(ing.id)}" data-t="${t}">Elegir</button>` : ''}
           <button class="mini suave-b" data-acc="nombre" data-id="${esc(ing.id)}" data-t="${t}">Editar</button></div>
         <div class="abajo">${e?.nombre ? limpiar(e.nombre) + ' · ' : ''}${e?.precio != null ? `<strong class="num">${euro.format(e.precio)}${peso ? '/kg' : ''}</strong> ` : '<span>sin precio </span>'}${etiqueta(e, dias)}</div></div>`;
@@ -1087,7 +1168,7 @@ hoja.addEventListener('close', () => {
   hoja.style.marginBottom = '';
   hoja.style.removeProperty('--hmax');
   if (hoja.open) return; // evento tardío de una hoja anterior: ya se ha abierto otra y no hay que borrar su estado
-  ui.hoja = null; ui.vale = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null; ui.qr = null;
+  ui.hoja = null; ui.vale = null; ui.rev = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null; ui.qr = null;
 });
 
 document.addEventListener('click', (ev) => {
@@ -1228,6 +1309,8 @@ document.addEventListener('click', (ev) => {
       return accion(async () => {
         await store.finalizarCompra({ fecha: new Date().toISOString(), total, lineas }, [...hechos]);
         avisar(`Compra guardada: ${euro.format(total)}`);
+        const cola = colaTrasCompra(lineas);
+        if (cola.length) abrirRevision(cola, '¿Han cambiado precios?', 'Lo que has comprado en tiendas sin lectura automática. Confirma o corrige el precio de caja.');
       });
     }
     case 'cerrar': return hoja.close();
@@ -1287,6 +1370,38 @@ document.addEventListener('click', (ev) => {
         avisar('Lista vaciada');
       });
     case 'modoPrecios': ui.preciosModo = b.dataset.modo; return render();
+    case 'revisarPrecios': {
+      const cola = colaAntiguos(b.dataset.modo || ui.preciosModo);
+      if (!cola.length) return avisar('No hay precios antiguos que revisar a mano');
+      return abrirRevision(cola, 'Revisar precios');
+    }
+    case 'revSaltar': {
+      if (!ui.rev) return;
+      ui.rev.saltados++; ui.rev.i++;
+      return pintarRevision();
+    }
+    case 'revIgual':
+    case 'revGuardar': {
+      const r = ui.rev;
+      if (!r || r.i >= r.cola.length) return;
+      const { id: rid, t: rt } = r.cola[r.i];
+      const e = store.estado.elecciones[`${rid}|${rt}`];
+      const texto = acc === 'revIgual' ? '' : $('#revPrecio').value.trim();
+      let v;
+      if (acc === 'revIgual') v = Number(e.precio);
+      else if (texto === '') { r.saltados++; r.i++; return pintarRevision(); }
+      else {
+        v = aNumero(texto);
+        if (!Number.isFinite(v) || v < 0) return alert('Escribe un precio válido, por ejemplo 2,50.');
+      }
+      const cambia = e?.precio == null || Math.abs(Number(e.precio) - v) >= 0.005;
+      return accion(async () => {
+        await store.setEleccion(rid, rt, { precio: v, precio_unidad: null, unidad: null, origen: 'manual' });
+        if (cambia) r.guardados++; else r.iguales++;
+        r.i++;
+        pintarRevision();
+      });
+    }
     case 'actualizarPrecios': {
       if (ui.actualizando) return;
       ui.actualizando = true;
@@ -1522,6 +1637,7 @@ document.addEventListener('click', (ev) => {
 // Intro en la contraseña = pulsar «Entrar».
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && ev.target.id === 'clave') document.querySelector('[data-acc=entrar]')?.click();
+  if (ev.key === 'Enter' && ev.target.id === 'revPrecio') document.querySelector('[data-acc=revGuardar]')?.click();
 });
 
 const aNumero = (texto) => Number(String(texto).trim().replace(',', '.'));

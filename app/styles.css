@@ -353,3 +353,6 @@ button.etq.rec::after { content: ' ×'; opacity: 0.55; }
 .vale-b { min-height: 0; min-width: 0; height: auto; }
 .actualizar { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
 .actualizar .suave { font-size: 0.8rem; }
+.enlace-web, .boton-enlace { text-decoration: none; display: inline-flex; align-items: center; }
+.boton-enlace { padding: 8px 12px; border: 1px solid var(--linea); border-radius: 10px; color: var(--verde); font-weight: 600; }
+.rev-nombre { font-size: 1.1rem; margin: 4px 0; }
