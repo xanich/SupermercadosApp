@@ -238,7 +238,7 @@ function abrirVaciar() {
     <div class="hoja-lista">
       <p class="suave">Se vacía también en el móvil del otro.</p>
       <button class="ancho-b" data-acc="vaciarRecetas" ${nRec ? '' : 'disabled'}><strong>Quitar lo que viene de recetas</strong>
-        <span class="suave">${nRec ? `${nRec} ${nRec === 1 ? 'producto' : 'productos'}. Se quedan los ${n - todas.quitan.length} que no vienen de recetas, o que añadisteis a mano.` : 'Ningún producto de la lista viene de una receta.'}</span></button>
+        <span class="suave">${nRec ? `${nRec} ${nRec === 1 ? 'producto' : 'productos'}. ${n - todas.quitan.length === 0 ? 'No se queda ninguno.' : `Se ${n - todas.quitan.length === 1 ? 'queda 1 que no viene' : `quedan ${n - todas.quitan.length} que no vienen`} de recetas, o que añadisteis a mano.`}` : 'Ningún producto de la lista viene de una receta.'}</span></button>
       ${usadas.length ? `<p class="suave sec-v">O quitar solo una receta:</p>${usadas.map((id) => {
         const p = previsionQuitar(new Set([id]));
         const m = p.quitan.length + p.reducen.length;
@@ -730,16 +730,17 @@ function pintarAdd() {
   const { ingredientes, lista } = store.estado;
   const q = ui.buscarAdd.trim().toLowerCase();
   const filas = ingredientes.filter((i) => !q || i.nombre.toLowerCase().includes(q)).sort(porNombre);
+  const nombreNuevo = ui.buscarAdd.trim().replace(/\s+/g, ' ');
+  const sePuedeCrear = nombreNuevo && !ingredientes.some((i) => i.nombre.toLowerCase() === nombreNuevo.toLowerCase());
   el.innerHTML =
     filas
       .map((i) => `<button class="add-fila ${lista[i.id] ? 'en' : ''}" data-acc="toggleAdd" data-id="${esc(i.id)}">
         <span>${esc(i.nombre)} ${i.modo === 'peso' ? '<span class="etq kg">€/kg</span>' : ''}</span>
         <span class="marca">${lista[i.id] ? '✓' : ''}</span></button>`)
-      .join('') || '<p class="suave">Sin resultados.</p>';
+      .join('') || (sePuedeCrear ? '' : '<p class="suave">Sin resultados.</p>');
   // Lo que escribes no existe: se puede crear y añadir a la lista en el momento.
-  const nombre = ui.buscarAdd.trim().replace(/\s+/g, ' ');
-  if (nombre && !ingredientes.some((i) => i.nombre.toLowerCase() === nombre.toLowerCase())) {
-    el.innerHTML += `<button class="add-fila nuevo" data-acc="crearRapido" data-nombre="${esc(nombre)}"><span>＋ Crear «${esc(nombre)}» y añadir</span></button>`;
+  if (sePuedeCrear) {
+    el.innerHTML += `<button class="add-fila nuevo" data-acc="crearRapido" data-nombre="${esc(nombreNuevo)}"><span>＋ Crear «${esc(nombreNuevo)}» y añadir</span></button>`;
   }
 }
 
@@ -1187,7 +1188,6 @@ document.addEventListener('click', (ev) => {
       const a = menu[`${dia}|${comida}|p1`];
       const c = menu[`${dia}|${comida}|p2`];
       if (!separar && (a || c) && a !== c && !confirm('Si coméis juntos se quitan las dos recetas separadas de esta comida. ¿Seguir?')) return;
-      ui.pasados.delete(dia);
       return accion(() => store.setModoComida(dia, comida, separar));
     }
     case 'recPersonas':

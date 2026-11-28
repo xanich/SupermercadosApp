@@ -153,6 +153,17 @@ assert.equal(de('dia').faltan, 2); // pollo y sal
   assert.deepEqual(q, { borrar: [], poner: {} });
 }
 
+// Cada `ui.algo` que usa app.js debe existir en el estado inicial o asignarse en algun sitio
+// (asi no queda una referencia a algo que se quito: el boton fallaba sin avisar).
+{
+  const src = readFileSync(new URL('../app/app.js', import.meta.url), 'utf8');
+  const inicial = /const ui = \{([\s\S]*?)\n\};/.exec(src)[1];
+  const conocidas = new Set([...inicial.matchAll(/(\w+):/g)].map((m) => m[1]));
+  for (const m of src.matchAll(/\bui\.(\w+)\s*=[^=]/g)) conocidas.add(m[1]);
+  const usadas = new Set([...src.matchAll(/\bui\.(\w+)/g)].map((m) => m[1]));
+  assert.deepEqual([...usadas].filter((n) => !conocidas.has(n)), [], 'app.js usa ui.* que no existen');
+}
+
 // La version del service worker (cache) debe coincidir con la de config.js.
 {
   const v = /VERSION = '([^']+)'/.exec(readFileSync(new URL('../app/config.js', import.meta.url), 'utf8'))[1];

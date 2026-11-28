@@ -322,7 +322,7 @@ select {
 /* ------------------------------------------------------------------ v1.1: ahorro mínimo, compras, versión */
 .campo select { display: block; width: 100%; margin-top: 6px; min-height: 46px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--linea); background: var(--elevada); font-size: 16px; font-weight: 400; }
 .chip-min { min-height: 30px; padding: 0 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--verde); background: var(--verde-claro); border-color: transparent; }
-.chip-min.en-hero { display: inline-block; margin: 10px 0 0 8px; color: #fff; background: rgba(255, 255, 255, 0.16); }
+.chip-min.en-hero { display: inline-block; margin: 10px 8px 0 0; color: #fff; background: rgba(255, 255, 255, 0.16); }
 .nota-min { margin: 10px 0 0; }
 .etq.fijo { background: var(--verde-claro); color: var(--verde); }
 button.ancho { width: 100%; margin-top: 14px; }
