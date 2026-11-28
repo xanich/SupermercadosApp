@@ -61,7 +61,7 @@ let store;
 const ui = {
   tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
-  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null, actualizando: false, rev: null,
+  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null, actualizando: false, rev: null, scrollAntes: null,
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -468,7 +468,7 @@ function pintarRevision() {
       ${e?.precio != null && pagado == null ? '<button data-acc="revIgual">Sigue igual</button>' : ''}
       <button class="primario" data-acc="revGuardar">Guardar y siguiente</button></div></div>`;
   const campo = $('#revPrecio');
-  if (campo) setTimeout(() => { campo.focus(); campo.select(); }, 50);
+  if (campo) setTimeout(() => { campo.focus({ preventScroll: true }); campo.select(); }, 50);
 }
 
 function vistaPrecios() {
@@ -979,7 +979,7 @@ function abrirNuevoIng(nombre = '', aLista = false) {
     <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button><button class="primario" data-acc="crearIng">${aLista ? 'Crear y añadir' : 'Crear ingrediente'}</button></div></div>`;
   pintarNi();
   if (!hoja.open) hoja.showModal(); // desde «Añadir» la hoja ya está abierta: se sustituye su contenido
-  $('#niNombre').focus();
+  $('#niNombre').focus({ preventScroll: true });
 }
 
 function pintarNi() {
@@ -1011,7 +1011,7 @@ function abrirEditarProducto(id, t) {
     ${e?.origen === 'auto' ? '<p class="suave">Este precio se actualiza solo cada día. Si lo cambias a mano, dejará de actualizarse.</p>' : ''}
     <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button><button class="primario" data-acc="guardarProducto">Guardar</button></div></div>`;
   hoja.showModal();
-  $('#epPrecio').focus();
+  $('#epPrecio').focus({ preventScroll: true });
 }
 
 // Editor de recetas: se trabaja sobre un borrador (ui.receta) y se guarda al pulsar «Guardar».
@@ -1039,7 +1039,7 @@ function abrirReceta(id) {
       <button class="primario" data-acc="guardarReceta">Guardar receta</button></div></div>`;
   pintarReceta();
   hoja.showModal();
-  if (!r) $('#recNombre').focus();
+  if (!r) $('#recNombre').focus({ preventScroll: true });
 }
 
 function pintarReceta() {
@@ -1164,7 +1164,27 @@ function ajustarHoja() {
 window.visualViewport?.addEventListener('resize', ajustarHoja);
 window.visualViewport?.addEventListener('scroll', ajustarHoja);
 
+// Al abrir una hoja se recuerda por dónde ibas, y al cerrarla se vuelve ahí: en el móvil, el teclado
+// y el enfoque de los campos pueden mover la página y, al cerrar, dejarla arriba del todo.
+const abrirModal = hoja.showModal.bind(hoja);
+hoja.showModal = () => {
+  if (!hoja.open) ui.scrollAntes = { tab: ui.tab, y: window.scrollY };
+  abrirModal();
+};
+const cerrarModal = hoja.close.bind(hoja);
+hoja.close = (...a) => { cerrarModal(...a); restaurarScroll(); }; // sin esperar al evento «close» (a veces llega tarde)
+function restaurarScroll() {
+  const s = ui.scrollAntes;
+  ui.scrollAntes = null;
+  if (!s || s.tab !== ui.tab || !(s.y > 0)) return;
+  const ir = () => { if (!hoja.open && ui.tab === s.tab && Math.abs(window.scrollY - s.y) > 2) window.scrollTo(0, s.y); };
+  requestAnimationFrame(ir);
+  setTimeout(ir, 150); // tras recolocarse la pantalla al esconderse el teclado
+  setTimeout(ir, 500);
+}
+
 hoja.addEventListener('close', () => {
+  restaurarScroll();
   hoja.style.marginBottom = '';
   hoja.style.removeProperty('--hmax');
   if (hoja.open) return; // evento tardío de una hoja anterior: ya se ha abierto otra y no hay que borrar su estado
