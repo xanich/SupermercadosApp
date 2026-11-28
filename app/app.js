@@ -1,6 +1,6 @@
 import { config, VERSION } from './config.js';
 import { crearStoreLocal, crearStoreSupabase } from './store.js';
-import { TIENDAS, nombreTienda, asignar, repartirLista, aportesRecetas, normalizarOrigen, quitarOrigen, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo } from './compare.js';
+import { TIENDAS, nombreTienda, asignar, repartirLista, aportesRecetas, normalizarOrigen, quitarOrigen, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo, conVales, valeActivo, saldoTarjetas, hoyISO } from './compare.js';
 
 const $ = (s) => document.querySelector(s);
 const vista = $('#vista');
@@ -61,7 +61,7 @@ let store;
 const ui = {
   tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
-  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null,
+  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null,
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -76,6 +76,10 @@ function fmtCantidad(modo, n) {
   if (modo === 'peso') return n < 1 ? `${Math.round(n * 1000)} g` : `${nf.format(n)} kg`;
   return nf.format(n);
 }
+
+// Precios con los vales activos ya descontados (si en Ajustes se ha dejado activado).
+const efec = (el, ajustes) => (ajustes.contarVales === false ? el : conVales(el));
+const pctTxt = (n) => `${String(Number(n)).replace('.', ',')} %`;
 
 function etiqueta(e, dias) {
   if (!e || e.precio == null) return '<span class="etq vieja">sin precio</span>';
@@ -133,7 +137,7 @@ function vistaLista() {
       <button class="primario" data-acc="abrirAdd">Añadir ingredientes</button></div>`;
   }
 
-  const r = repartirLista(items, elecciones, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+  const r = repartirLista(items, efec(elecciones, ajustes), ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
   const antiguos = r.porTienda.flatMap((p) => p.items).filter((x) => esAntiguo(x.e, dias)).length + r.sinPrecio.length;
   const hechos = items.filter((i) => i.hecho).length;
   const ahorro = r.unica ? r.unica.total - r.total : 0;
@@ -173,8 +177,11 @@ function vistaLista() {
     h += '</section>';
   }
   if (hechos) {
-    const tot = r.porTienda.flatMap((p) => p.items).filter((x) => x.hecho).reduce((s, x) => s + x.coste, 0);
+    const marcados = r.porTienda.flatMap((p) => p.items).filter((x) => x.hecho);
+    const tot = marcados.reduce((s, x) => s + brutoLinea(x), 0);
+    const vales = marcados.reduce((s, x) => s + valeLinea(x), 0);
     h += `<button class="primario ancho" data-acc="finalizarCompra">Compra finalizada · ${hechos} ${hechos === 1 ? 'producto' : 'productos'} · ${euro.format(tot)}</button>
+      ${vales > 0.004 ? `<p class="suave centro">En caja pagas ${euro.format(tot)} y te abonan ${euro.format(vales)} en la tarjeta con los vales.</p>` : ''}
       <p class="suave centro">Guarda lo marcado en Compras y lo quita de la lista. Lo que no esté marcado se queda para la próxima.</p>`;
   }
   h += `<p class="pie-lista">${hechos ? '<button data-acc="limpiar">Quitar lo comprado</button>' : ''}
@@ -266,10 +273,14 @@ function detalleUnidad(x) {
   return x.cantidad > 1 ? `<span class="num">${euro.format(x.e.precio)} c/u</span>` : '';
 }
 
+// Lo que cuesta una linea en estanteria (sin vale) y lo que se abona por el vale.
+const brutoLinea = (x) => (x.e?.precio_lista ?? x.e?.precio ?? 0) * x.cantidad;
+const valeLinea = (x) => (x.e?.vale_pct ? Math.max(0, brutoLinea(x) - x.coste) : 0);
+
 function filaItem(x, coste, etq, extra) {
   return `<div class="item ${x.hecho ? 'hecho' : ''}">
     <div class="check"><input class="redonda" type="checkbox" data-acc="hecho" data-id="${esc(x.id)}" ${x.hecho ? 'checked' : ''} aria-label="Comprado: ${esc(x.nombre)}"></div>
-    <div><div class="nombre">${esc(x.nombre)}</div><div class="meta">${x.fijo ? '<span class="etq fijo">a mano</span>' : etq}${extra}${etqRecetas(x)}</div></div>
+    <div><div class="nombre">${esc(x.nombre)}</div><div class="meta">${x.fijo ? '<span class="etq fijo">a mano</span>' : etq}${x.e?.vale_pct && !x.fijo ? `<span class="etq vale">vale −${pctTxt(x.e.vale_pct)}</span>` : ''}${extra}${etqRecetas(x)}</div></div>
     <div class="precio-fila num">${coste == null ? '' : euro.format(coste)}</div>
     <div class="controles">
       <div class="cantidad">
@@ -294,7 +305,7 @@ function edadCorta(e) {
 // Tarjeta con lo que cuesta la receta (cantidades tal como están escritas) en cada tienda y repartiendo.
 function resumenCosteReceta(receta, items) {
   const { elecciones, ajustes } = store.estado;
-  const c = costeReceta(items, elecciones, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+  const c = costeReceta(items, efec(elecciones, ajustes), ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
   const completas = c.porTienda.filter((x) => x.faltan === 0);
   const minimo = completas.length ? Math.min(...completas.map((x) => x.total)) : null;
   const falta = (n) => `faltan ${n} ${n === 1 ? 'precio' : 'precios'}`;
@@ -398,7 +409,8 @@ function vistaPrecios() {
         <input type="text" inputmode="decimal" autocomplete="off" data-acc="precio" data-id="${esc(it.id)}" data-t="${t}"
           value="${e?.precio != null ? Number(e.precio).toFixed(2).replace('.', ',') : ''}" placeholder="—"
           aria-label="Precio de ${esc(it.nombre)} en ${nombreTienda(t)}${it.modo === 'peso' ? ' (€/kg)' : ''}">
-        <span class="tp-info"><span>${edadCorta(e)}</span>${enlace ? `<a href="${esc(enlace)}" target="_blank" rel="noopener"
+        <span class="tp-info"><span>${edadCorta(e)}</span>${e?.precio != null ? `<button class="vale-b${valeActivo(e) ? ' on' : ''}" data-acc="abrirVale" data-id="${esc(it.id)}" data-t="${t}"
+          aria-label="Vale de ${esc(it.nombre)} en ${nombreTienda(t)}">${e.vale_pct ? (valeActivo(e) ? `−${pctTxt(e.vale_pct)}` : 'caducado') : '%'}</button>` : ''}${enlace ? `<a href="${esc(enlace)}" target="_blank" rel="noopener"
           data-acc="abrir" data-id="${esc(it.id)}" data-t="${t}" aria-label="Abrir ${esc(it.nombre)} en ${nombreTienda(t)}">↗</a>` : ''}</span></div>`;
     }
     h += '</div></div>';
@@ -592,6 +604,14 @@ function vistaCompras() {
       <p>En la lista, marca lo que vayas metiendo en el carrito y pulsa «Compra finalizada». Aquí quedará el total de cada compra.</p>
       <button class="primario" data-acc="ir" data-tab="lista">Ir a la lista</button></div>`;
   }
+  const saldos = saldoTarjetas(compras, store.estado.ajustes.saldoUsado);
+  const conSaldo = Object.entries(saldos).filter(([, v]) => Math.abs(v) >= 0.005);
+  if (conSaldo.length) {
+    h += `<section class="tarjeta"><div class="bloque"><h2>Saldo en tarjetas</h2>${conSaldo.map(([t, v]) =>
+      `<div class="coste-reparto"><span>${punto(t)} ${esc(nombreTienda(t))}</span><span><strong class="num">${euro.format(v)}</strong>
+        ${v > 0.004 ? `<button class="mini suave-b" data-acc="gastarSaldo" data-t="${t}">Gastar</button>` : ''}</span></div>`).join('')}
+      <p class="suave">Lo que te han abonado los vales de compras guardadas. Pulsa «Gastar» cuando lo uses en caja.</p></div></section>`;
+  }
   const meses = new Map();
   for (const c of orden) {
     const d = new Date(c.fecha);
@@ -615,7 +635,7 @@ function vistaCompras() {
       h += Object.entries(por).map(([t, ls]) => `<div class="compra-tienda"><div class="tienda-cab">${t ? punto(t) : ''}<h2>${t ? esc(nombreTienda(t)) : 'Sin precio'}</h2>
         <span class="total num">${euro.format(ls.reduce((s, x) => s + (Number(x.coste) || 0), 0))}</span></div>
         ${ls.sort(porNombre).map((x) => `<div class="compra-linea"><span>${esc(x.nombre)} <span class="suave">${fmtCantidad(x.modo, Number(x.cantidad))}</span></span>
-          <span class="num">${x.coste ? euro.format(x.coste) : '—'}</span>
+          <span class="num">${x.coste ? euro.format(x.coste) : '—'}${x.vale > 0 ? `<span class="vale-l">vale +${euro.format(x.vale)}</span>` : ''}</span>
           <button class="mini suave-b" data-acc="editarCompraLinea" data-id="${esc(c.id)}" data-i="${x.i}" aria-label="Editar ${esc(x.nombre)}">Editar</button></div>`).join('')}</div>`).join('');
       h += `<p class="pie-lista"><button data-acc="editarFecha" data-id="${esc(c.id)}">Editar fecha</button>
         <button class="peligro" data-acc="borrarCompra" data-id="${esc(c.id)}">Borrar esta compra</button></p>`;
@@ -631,12 +651,13 @@ function abrirEditarLinea(id) {
   const items = itemsLista();
   const it = items.find((x) => x.id === id);
   if (!it) return;
-  const r = repartirLista(items, elecciones, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+  const r = repartirLista(items, efec(elecciones, ajustes), ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
   const actual = r.porTienda.flatMap((p) => p.items).find((x) => x.id === id);
   const tSel = it.tienda_compra || actual?.t || ajustes.tiendas[0];
-  const precio = it.precio_pagado ?? actual?.e?.precio ?? elecciones[`${id}|${tSel}`]?.precio ?? null;
+  // Se enseña el precio de estanteria; el vale (si lo hay) se descuenta aparte.
+  const precio = it.precio_pagado ?? actual?.e?.precio_lista ?? actual?.e?.precio ?? elecciones[`${id}|${tSel}`]?.precio ?? null;
   const peso = it.modo === 'peso';
-  ui.le = { id, auto: actual && !actual.fijo ? { t: actual.t, precio: actual.e.precio } : null };
+  ui.le = { id, auto: actual && !actual.fijo ? { t: actual.t, precio: actual.e.precio_lista ?? actual.e.precio } : null };
   ui.hoja = 'linea';
   hoja.innerHTML = `<div class="hoja-int">
     <div class="hoja-cab"><h2>${esc(it.nombre)}</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
@@ -650,6 +671,28 @@ function abrirEditarLinea(id) {
     <p class="suave">Con la casilla marcada, el precio queda actualizado en Precios para esa tienda. Si lo desmarcas, vale solo para esta línea (por ejemplo, una oferta).</p>
     <button class="primario" data-acc="guardarLinea">Guardar</button>
     ${it.tienda_compra ? '<button data-acc="autoLinea">Volver al reparto automático</button>' : ''}
+  </div>`;
+  hoja.showModal();
+}
+
+// Hoja para apuntar (o quitar) el vale de un producto en una tienda.
+function abrirVale(id, t) {
+  const e = store.estado.elecciones[`${id}|${t}`];
+  const ing = ingrediente(id);
+  if (!e || e.precio == null || !ing) return;
+  ui.vale = { id, t };
+  ui.hoja = 'vale';
+  const act = valeActivo(e);
+  const ejemplo = act ? euro.format(e.precio * (1 - Number(e.vale_pct) / 100)) : null;
+  hoja.innerHTML = `<div class="hoja-int">
+    <div class="hoja-cab"><h2>Vale · ${esc(ing.nombre)} · ${esc(nombreTienda(t))}</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
+    <label class="campo"><span>Descuento (%)</span>
+      <input type="text" inputmode="decimal" id="valePct" autocomplete="off" placeholder="Por ejemplo 15" value="${e.vale_pct ? String(Number(e.vale_pct)).replace('.', ',') : ''}"></label>
+    <label class="campo"><span>Válido hasta (opcional)</span>
+      <input type="date" id="valeHasta" value="${e.vale_hasta ? String(e.vale_hasta).slice(0, 10) : ''}"></label>
+    <p class="suave">${act ? `Ahora cuenta como ${ejemplo}${ing.modo === 'peso' ? '/kg' : ''} en vez de ${euro.format(e.precio)}. ` : ''}El vale es de un solo uso: al guardar la compra con este producto se borra solo. El dinero queda abonado en la tarjeta de la tienda (lo ves en Compras).</p>
+    <button class="primario" data-acc="guardarVale">Guardar vale</button>
+    ${e.vale_pct ? '<button class="peligro" data-acc="quitarVale">Quitar vale</button>' : ''}
   </div>`;
   hoja.showModal();
 }
@@ -708,6 +751,9 @@ function vistaAjustes() {
       <div class="ajuste"><label class="linea"><strong>Ahorro mínimo por tienda</strong>
         <input class="corto" type="text" inputmode="decimal" data-acc="ahorro" value="${String(ajustes.ahorroMin).replace('.', ',')}" aria-label="Ahorro mínimo en euros"></label>
         <p class="suave">Si ir a una tienda ahorra menos de estos euros, esos productos pasan a otra tienda. Pon 0 para desactivarlo.</p></div>
+      <div class="ajuste"><label class="linea"><strong>Contar los vales en la comparativa</strong>
+        <input class="redonda" type="checkbox" data-acc="contarVales" ${ajustes.contarVales === false ? '' : 'checked'}></label>
+        <p class="suave">Los vales que apuntes en Precios (por ejemplo «−15 %») se descuentan al repartir la compra entre tiendas. Cada vale se gasta al guardar la compra.</p></div>
       <div class="ajuste"><label class="linea"><strong>Precio antiguo a los (días)</strong>
         <input class="corto" type="text" inputmode="numeric" data-acc="dias" value="${ajustes.diasCaducidad}" aria-label="Días hasta considerar un precio antiguo"></label></div>
     </section>
@@ -979,7 +1025,7 @@ hoja.addEventListener('close', () => {
   hoja.style.marginBottom = '';
   hoja.style.removeProperty('--hmax');
   if (hoja.open) return; // evento tardío de una hoja anterior: ya se ha abierto otra y no hay que borrar su estado
-  ui.hoja = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null; ui.qr = null;
+  ui.hoja = null; ui.vale = null; ui.receta = null; ui.ni = null; ui.ep = null; ui.le = null; ui.ec = null; ui.qr = null;
 });
 
 document.addEventListener('click', (ev) => {
@@ -1022,7 +1068,12 @@ document.addEventListener('click', (ev) => {
       const p = textoP === '' ? null : aNumero(textoP);
       if (p !== null && (!Number.isFinite(p) || p < 0)) return alert('Escribe un precio válido, por ejemplo 2,50.');
       const cantidad = x.modo === 'peso' ? Math.round(v) / 1000 : Math.max(1, Math.round(v));
-      const nueva = { ...x, cantidad, tienda: $('#ecTienda').value || null, precio: p, coste: p == null ? 0 : redondear2(p * cantidad) };
+      const tiendaNueva = $('#ecTienda').value || null;
+      const nueva = { ...x, cantidad, tienda: tiendaNueva, precio: p, coste: p == null ? 0 : redondear2(p * cantidad) };
+      if (x.vale_pct) {
+        if (tiendaNueva === x.tienda && p != null) nueva.vale = redondear2(nueva.coste * Number(x.vale_pct) / 100);
+        else { delete nueva.vale; delete nueva.vale_pct; }
+      }
       const lineas = c.lineas.map((l, k) => (k === i ? nueva : l));
       return accion(async () => { await store.editarCompra(cid, { lineas }); hoja.close(); });
     }
@@ -1049,7 +1100,7 @@ document.addEventListener('click', (ev) => {
       // Con el precio ya actualizado, ¿el reparto automático mandaría el producto a esa tienda?
       const el2 = cambiaPrecio ? { ...el0, [clave]: { ...(eAct || {}), precio: p } } : el0;
       const items2 = itemsLista().map((x) => (x.id === lid ? { ...x, cantidad, tienda_compra: null, precio_pagado: null } : x));
-      const r2 = repartirLista(items2, el2, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+      const r2 = repartirLista(items2, efec(el2, ajustes), ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
       const tAuto = r2.porTienda.flatMap((g) => g.items).find((x) => x.id === lid)?.t;
       const precioRef = el2[clave]?.precio ?? null;
       const mismoPrecio = p === null || (precioRef != null && Math.abs(Number(precioRef) - p) < 0.005);
@@ -1064,23 +1115,54 @@ document.addEventListener('click', (ev) => {
         if (cambiaPrecio) avisar(`Precio de ${nombreTienda(tienda)} actualizado`);
       });
     }
+    case 'abrirVale': return abrirVale(id, t);
+    case 'guardarVale': {
+      const { id: vid, t: vt } = ui.vale || {};
+      if (!vid) return hoja.close();
+      const texto = $('#valePct').value.trim();
+      const pct = texto === '' ? null : aNumero(texto);
+      if (pct !== null && (!Number.isFinite(pct) || pct <= 0 || pct > 100)) return alert('Escribe un porcentaje entre 1 y 100, por ejemplo 15.');
+      const hasta = $('#valeHasta').value || null;
+      if (pct && hasta && hasta < hoyISO()) return alert('Esa fecha ya ha pasado.');
+      return accion(async () => { await store.setVale(vid, vt, pct, hasta); hoja.close(); avisar(pct ? `Vale del ${pctTxt(pct)} guardado` : 'Vale quitado'); });
+    }
+    case 'quitarVale': {
+      const { id: vid, t: vt } = ui.vale || {};
+      if (!vid) return hoja.close();
+      return accion(async () => { await store.setVale(vid, vt, null); hoja.close(); avisar('Vale quitado'); });
+    }
+    case 'gastarSaldo': {
+      const saldo = saldoTarjetas(store.estado.compras, store.estado.ajustes.saldoUsado)[t] || 0;
+      const txt = prompt(`¿Cuántos euros has gastado de la tarjeta de ${nombreTienda(t)}? (saldo: ${euro.format(saldo)})`, String(saldo).replace('.', ','));
+      if (txt === null) return;
+      const v = aNumero(txt);
+      if (!Number.isFinite(v) || v <= 0 || v > saldo + 0.004) return alert(`Escribe un importe entre 0,01 y ${euro.format(saldo)}.`);
+      const usado = { ...(store.estado.ajustes.saldoUsado || {}) };
+      usado[t] = redondear2((Number(usado[t]) || 0) + v);
+      return accion(() => store.setAjuste('saldoUsado', usado));
+    }
     case 'finalizarCompra': {
       const { elecciones: el0, ajustes } = store.estado;
       const items = itemsLista();
-      const r = repartirLista(items, el0, ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
+      const r = repartirLista(items, efec(el0, ajustes), ajustes.tiendas, Number(ajustes.ahorroMin) || 0);
       const hechos = new Set(items.filter((x) => x.hecho).map((x) => x.id));
       if (!hechos.size) return;
       const lineas = [];
       for (const p of r.porTienda) {
         for (const x of p.items) {
-          if (hechos.has(x.id)) lineas.push({ ingrediente_id: x.id, nombre: x.nombre, modo: x.modo, cantidad: x.cantidad, tienda: p.t, precio: x.e.precio, coste: redondear2(x.coste) });
+          if (!hechos.has(x.id)) continue;
+          // Se guarda lo que se paga en caja (precio de estanteria) y, aparte, lo que el vale abona en la tarjeta.
+          const l = { ingrediente_id: x.id, nombre: x.nombre, modo: x.modo, cantidad: x.cantidad, tienda: p.t, precio: x.e.precio_lista ?? x.e.precio, coste: redondear2(brutoLinea(x)) };
+          if (x.e.vale_pct && !x.fijo) { l.vale_pct = Number(x.e.vale_pct); l.vale = redondear2(valeLinea(x)); }
+          lineas.push(l);
         }
       }
       for (const x of r.sinPrecio) {
         if (hechos.has(x.id)) lineas.push({ ingrediente_id: x.id, nombre: x.nombre, modo: x.modo, cantidad: x.cantidad, tienda: null, precio: null, coste: 0 });
       }
       const total = redondear2(lineas.reduce((s, x) => s + x.coste, 0));
-      if (!confirm(`Guardar esta compra: ${lineas.length} ${lineas.length === 1 ? 'producto' : 'productos'}, ${euro.format(total)}.\nSe quitan de la lista; lo que no esté marcado se queda.`)) return;
+      const vales = redondear2(lineas.reduce((s, x) => s + (x.vale || 0), 0));
+      if (!confirm(`Guardar esta compra: ${lineas.length} ${lineas.length === 1 ? 'producto' : 'productos'}, ${euro.format(total)}.${vales > 0 ? `\nVales usados: ${euro.format(vales)} a tu tarjeta (cada vale es de un solo uso).` : ''}\nSe quitan de la lista; lo que no esté marcado se queda.`)) return;
       return accion(async () => {
         await store.finalizarCompra({ fecha: new Date().toISOString(), total, lineas }, [...hechos]);
         avisar(`Compra guardada: ${euro.format(total)}`);
@@ -1421,6 +1503,7 @@ document.addEventListener('change', (ev) => {
       if (!Number.isFinite(v) || v < 0) { el.value = String(ajustes.ahorroMin).replace('.', ','); return alert('Escribe un importe válido, por ejemplo 1,50.'); }
       return accion(() => store.setAjuste('ahorroMin', v));
     }
+    case 'contarVales': return accion(() => store.setAjuste('contarVales', el.checked));
     case 'dias': {
       const v = Math.round(aNumero(el.value));
       if (!Number.isFinite(v) || v < 1) { el.value = ajustes.diasCaducidad; return alert('Escribe un número de días, por ejemplo 7.'); }

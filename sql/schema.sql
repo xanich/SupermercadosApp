@@ -31,6 +31,10 @@ create table if not exists elecciones (
   unique (ingrediente_id, tienda)
 );
 
+-- Vales (p. ej. Eroski): porcentaje de descuento de un producto en una tienda, de un solo uso, con fecha limite opcional.
+alter table elecciones add column if not exists vale_pct numeric(5,2) check (vale_pct is null or (vale_pct > 0 and vale_pct <= 100));
+alter table elecciones add column if not exists vale_hasta date;
+
 -- Bases creadas antes de existir "halal": se amplia la lista de tiendas permitidas.
 alter table elecciones drop constraint if exists elecciones_tienda_check;
 alter table elecciones add constraint elecciones_tienda_check

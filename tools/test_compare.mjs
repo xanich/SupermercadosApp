@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, aportesRecetas, sumarOrigenes, quitarOrigen } from '../app/compare.js';
+import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, aportesRecetas, sumarOrigenes, quitarOrigen, valeActivo, conVales, saldoTarjetas } from '../app/compare.js';
 
 const e = (precio, extra = {}) => ({ precio, precio_unidad: null, unidad: null, ...extra });
 const el = {
@@ -162,6 +162,40 @@ assert.equal(de('dia').faltan, 2); // pollo y sal
   for (const m of src.matchAll(/\bui\.(\w+)\s*=[^=]/g)) conocidas.add(m[1]);
   const usadas = new Set([...src.matchAll(/\bui\.(\w+)/g)].map((m) => m[1]));
   assert.deepEqual([...usadas].filter((n) => !conocidas.has(n)), [], 'app.js usa ui.* que no existen');
+}
+
+// Vales: descuento por producto y tienda, caducidad, y que el reparto los tenga en cuenta.
+{
+  const el = {
+    'pez|eroski': { precio: 10, vale_pct: 15, vale_hasta: '2026-12-31' },
+    'pez|dia': { precio: 9.5 },
+    'pan|eroski': { precio: 2, vale_pct: 20, vale_hasta: '2020-01-01' },
+    'sal|eroski': { precio: 1, vale_pct: 0 },
+  };
+  assert.equal(valeActivo(el['pez|eroski'], '2026-11-28'), true);
+  assert.equal(valeActivo(el['pez|eroski'], '2027-01-01'), false);
+  assert.equal(valeActivo(el['pan|eroski'], '2026-11-28'), false);
+  assert.equal(valeActivo(el['sal|eroski'], '2026-11-28'), false);
+  const v = conVales(el, '2026-11-28');
+  assert.equal(v['pez|eroski'].precio, 8.5);
+  assert.equal(v['pez|eroski'].precio_lista, 10);
+  assert.equal(v['pan|eroski'].precio, 2);
+  assert.equal(v['pez|dia'], el['pez|dia']);
+  assert.equal(el['pez|eroski'].precio, 10, 'no modifica el original');
+  const items = [{ id: 'pez', nombre: 'Pescado', modo: 'unidad', cantidad: 1 }];
+  const sin = repartirLista(items, el, ['eroski', 'dia'], 0);
+  assert.equal(sin.porTienda[0].t, 'dia');
+  const con = repartirLista(items, v, ['eroski', 'dia'], 0);
+  assert.equal(con.porTienda[0].t, 'eroski');
+  assert.equal(con.total, 8.5);
+  // Con precio pagado a mano el vale no cuenta.
+  const fijo = repartirLista([{ ...items[0], tienda_compra: 'eroski', precio_pagado: 10 }], v, ['eroski', 'dia'], 0);
+  assert.equal(fijo.total, 10);
+  assert.equal(fijo.porTienda[0].items[0].e.vale_pct, null);
+  // Saldo de la tarjeta.
+  const compras = [{ lineas: [{ tienda: 'eroski', vale: 1.5 }, { tienda: 'dia', vale: 0 }] }, { lineas: [{ tienda: 'eroski', vale: 0.3 }] }];
+  assert.deepEqual(saldoTarjetas(compras), { eroski: 1.8 });
+  assert.deepEqual(saldoTarjetas(compras, { eroski: 1 }), { eroski: 0.8 });
 }
 
 // La version del service worker (cache) debe coincidir con la de config.js.

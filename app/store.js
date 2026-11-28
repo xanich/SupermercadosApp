@@ -5,6 +5,8 @@ const AJUSTES_INICIALES = {
   tiendas: TIENDAS.map((t) => t.id),
   ahorroMin: 1.5,
   diasCaducidad: 7,
+  contarVales: true, // la comparativa descuenta los vales activos
+  saldoUsado: {}, // euros ya gastados de la tarjeta de cada tienda
   nombres: ['Persona 1', 'Persona 2'], // quienes comparten la compra (menús por persona)
 };
 
@@ -159,6 +161,14 @@ export async function crearStoreLocal() {
       precio_unidad: null, unidad: null, origen: 'manual', ...e.elecciones[k], ...cambios, actualizado: ahora() };
     guardar();
   };
+  // Vale de un producto en una tienda: pct (0-100) y hasta (AAAA-MM-DD o null). pct null lo quita. No toca la fecha del precio.
+  s.setVale = async (ing, tienda, pct, hasta = null) => {
+    const f = e.elecciones[`${ing}|${tienda}`];
+    if (!f) throw new Error('Primero hace falta un precio de ese producto en esa tienda.');
+    f.vale_pct = pct || null;
+    f.vale_hasta = pct ? hasta || null : null;
+    guardar();
+  };
   s.setLista = async (ing, cambios) => {
     if (cambios === null) delete e.lista[ing];
     else e.lista[ing] = { cantidad: 1, hecho: false, ...e.lista[ing], ...cambios };
@@ -243,6 +253,11 @@ export async function crearStoreLocal() {
   s.finalizarCompra = async ({ fecha, total, lineas }, ids) => {
     e.compras.push({ id: `c${Date.now().toString(36)}`, fecha: fecha || ahora(), total, lineas });
     for (const id of ids) delete e.lista[id];
+    // Los vales son de un solo uso: los que se han gastado en esta compra se quitan.
+    for (const l of lineas) {
+      const f = l.vale > 0 && e.elecciones[`${l.ingrediente_id}|${l.tienda}`];
+      if (f) { f.vale_pct = null; f.vale_hasta = null; }
+    }
     guardar();
   };
   s.borrarCompra = async (id) => {
@@ -456,6 +471,14 @@ export async function crearStoreSupabase(config, opciones = {}) {
     if (error) throw error;
     await recargar();
   };
+  s.setVale = async (ing, tienda, pct, hasta = null) => {
+    const f = e.elecciones[`${ing}|${tienda}`];
+    if (!f) throw new Error('Primero hace falta un precio de ese producto en esa tienda.');
+    const cambios = { vale_pct: pct || null, vale_hasta: pct ? hasta || null : null };
+    const { error } = await sb.from('elecciones').update(cambios).eq('ingrediente_id', ing).eq('tienda', tienda);
+    if (error) throw error;
+    await recargar();
+  };
   s.setLista = async (ing, cambios) => {
     const existe = ing in e.lista;
     if (cambios === null) delete e.lista[ing];
@@ -558,6 +581,12 @@ export async function crearStoreSupabase(config, opciones = {}) {
     if (ids.length) {
       const del = await sb.from('lista').delete().in('ingrediente_id', ids);
       if (del.error) throw del.error;
+    }
+    // Vales de un solo uso: se quitan los gastados en esta compra.
+    for (const l of lineas) {
+      if (!(l.vale > 0)) continue;
+      const u = await sb.from('elecciones').update({ vale_pct: null, vale_hasta: null }).eq('ingrediente_id', l.ingrediente_id).eq('tienda', l.tienda);
+      if (u.error) throw u.error;
     }
     await recargar();
   };

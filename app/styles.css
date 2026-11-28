@@ -346,3 +346,8 @@ button.etq.rec::after { content: ' ×'; opacity: 0.55; }
 .sync::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--verde); flex: none; }
 .sync.off { color: var(--aviso); font-weight: 600; }
 .sync.off::before { background: var(--aviso); }
+.vale-b { border: 1px solid var(--borde, #d9d4cc); background: transparent; color: var(--suave); border-radius: 999px; padding: 1px 7px; font-size: 0.72rem; line-height: 1.4; cursor: pointer; }
+.vale-b.on { background: var(--verde); border-color: var(--verde); color: #fff; font-weight: 600; }
+.etq.vale { background: var(--verde); color: #fff; }
+.vale-l { display: block; font-size: 0.72rem; color: var(--verde); font-weight: 600; text-align: right; }
+.vale-b { min-height: 0; min-width: 0; height: auto; }

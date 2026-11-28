@@ -127,7 +127,7 @@ export function repartirLista(items, elecciones, tiendas, ahorroMin = 0, ahora =
     const coste = precio * x.cantidad;
     let g = porTienda.find((p) => p.t === x.tienda_compra);
     if (!g) porTienda.push((g = { t: x.tienda_compra, items: [], total: 0 }));
-    g.items.push({ ...x, t: x.tienda_compra, e: { ...(e0 || {}), precio, origen: 'manual', actualizado: ahora }, coste, fijo: true });
+    g.items.push({ ...x, t: x.tienda_compra, e: { ...(e0 || {}), precio, origen: 'manual', actualizado: ahora, ...(x.precio_pagado != null ? { precio_lista: undefined, vale_pct: null } : {}) }, coste, fijo: true });
     g.total += coste;
     total += coste;
   }
@@ -262,3 +262,43 @@ export function diasDesde(iso, ahora = Date.now()) {
 }
 
 export const esAntiguo = (e, maxDias) => !e || e.precio == null || e.actualizado == null || diasDesde(e.actualizado) > maxDias;
+
+// ---------------------------------------------------------------------------------------------
+// Vales (p. ej. Eroski: «15 % en pescadería» que se abona en la tarjeta). Son por producto y tienda,
+// de un solo uso, y opcionalmente caducan. Se guardan en la eleccion como vale_pct / vale_hasta.
+// ---------------------------------------------------------------------------------------------
+export const hoyISO = (ahora = new Date()) => {
+  const d = new Date(ahora);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// ¿Tiene la eleccion un vale que se pueda usar hoy? (porcentaje valido y sin caducar)
+export function valeActivo(e, hoy = hoyISO()) {
+  const p = Number(e?.vale_pct);
+  if (!(p > 0 && p <= 100)) return false;
+  return !e.vale_hasta || String(e.vale_hasta).slice(0, 10) >= hoy;
+}
+
+/**
+ * Devuelve las elecciones con el vale ya descontado del precio (precio_lista guarda el de estanteria).
+ * Asi asignar(), repartirLista() y costeReceta() comparan con el precio real sin saber nada de vales.
+ */
+export function conVales(elecciones, hoy = hoyISO()) {
+  const out = {};
+  for (const [k, e] of Object.entries(elecciones)) {
+    out[k] = valeActivo(e, hoy) && e.precio != null
+      ? { ...e, precio_lista: e.precio, precio: Math.round(e.precio * (1 - Number(e.vale_pct) / 100) * 10000) / 10000 }
+      : e;
+  }
+  return out;
+}
+
+// Lo que se te abona en la tarjeta de cada tienda: suma de los vales de las compras menos lo ya gastado.
+// usados: {tienda: euros}. Devuelve {tienda: saldo} (solo tiendas con movimiento).
+export function saldoTarjetas(compras, usados = {}) {
+  const s = {};
+  for (const c of compras || []) for (const l of c.lineas || []) if (l.tienda && Number(l.vale) > 0) s[l.tienda] = (s[l.tienda] || 0) + Number(l.vale);
+  for (const [t, v] of Object.entries(usados || {})) if (Number(v)) s[t] = (s[t] || 0) - Number(v);
+  for (const t of Object.keys(s)) s[t] = Math.round(s[t] * 100) / 100;
+  return s;
+}
