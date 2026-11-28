@@ -433,7 +433,7 @@ function colaTrasCompra(lineas) {
 }
 
 function abrirRevision(cola, titulo, intro = '') {
-  ui.rev = { cola, i: 0, titulo, intro, guardados: 0, iguales: 0, saltados: 0 };
+  ui.rev = { cola, i: 0, titulo, intro, guardados: 0, iguales: 0, saltados: 0, enlazados: 0 };
   ui.hoja = 'rev';
   pintarRevision();
   if (!hoja.open) hoja.showModal();
@@ -445,7 +445,7 @@ function pintarRevision() {
   const cab = `<div class="hoja-cab"><h2>${esc(r.titulo)}</h2><button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>`;
   if (r.i >= r.cola.length) {
     hoja.innerHTML = `<div class="hoja-int">${cab}<div class="hoja-lista">
-      <p><strong>Hecho.</strong> ${r.guardados} ${r.guardados === 1 ? 'precio cambiado' : 'precios cambiados'}, ${r.iguales} ${r.iguales === 1 ? 'confirmado igual' : 'confirmados igual'}${r.saltados ? `, ${r.saltados} sin tocar` : ''}.</p></div>
+      <p><strong>Hecho.</strong> ${r.guardados} ${r.guardados === 1 ? 'precio cambiado' : 'precios cambiados'}, ${r.iguales} ${r.iguales === 1 ? 'confirmado igual' : 'confirmados igual'}${r.enlazados ? `, ${r.enlazados} ${r.enlazados === 1 ? 'enlazado' : 'enlazados'} para actualizarse solos` : ''}${r.saltados ? `, ${r.saltados} sin tocar` : ''}.</p></div>
       <div class="hoja-pie"><button class="primario" data-acc="cerrar">Cerrar</button></div></div>`;
     return;
   }
@@ -461,7 +461,8 @@ function pintarRevision() {
       <p class="suave">${r.i + 1} de ${r.cola.length}</p>
       <p class="rev-nombre"><strong>${esc(ing.nombre)}</strong> ${punto(t)}${esc(nombreTienda(t))}</p>
       <p class="suave">${e?.precio != null ? `En la app: ${euro.format(e.precio)}${peso ? '/kg' : ''} · ${e.actualizado ? `hace ${Math.max(0, diasDesde(e.actualizado))} d` : 'del Excel'}` : 'Sin precio todavía'}${pagado != null && e?.precio != null && Math.abs(pagado - Number(e.precio)) >= 0.005 ? ` · Pagaste ${euro.format(pagado)}` : ''}</p>
-      ${enlace ? `<p><a class="boton-enlace" href="${esc(enlace)}" target="_blank" rel="noopener">Buscar en la web de ${esc(nombreTienda(t))} ↗</a></p>` : ''}
+      <p class="rev-enlaces">${enlace ? `<a class="boton-enlace" href="${esc(enlace)}" target="_blank" rel="noopener">Buscar en la web ↗</a>` : ''}
+        ${AUTO.has(t) && store.estado.candidatos?.ingredientes?.[id]?.[t]?.length ? '<button class="boton-enlace" data-acc="revElegir">Elegir producto para enlazar</button>' : ''}</p>
       <label class="campo"><span>Precio ${peso ? '(€/kg)' : '(€ por unidad)'}</span>
         <input type="text" inputmode="decimal" id="revPrecio" autocomplete="off" placeholder="Sin precio" value="${valor != null ? Number(valor).toFixed(2).replace('.', ',') : ''}"></label></div>
     <div class="hoja-pie"><button data-acc="revSaltar">Saltar</button>
@@ -943,15 +944,17 @@ function pintarAdd() {
   }
 }
 
-function abrirCandidatos(ingId, t) {
+// enRevision: se abre desde «Revisar precios»; al elegir se enlaza y se pasa al siguiente producto.
+function abrirCandidatos(ingId, t, enRevision = false) {
   const ing = ingrediente(ingId);
   const peso = ing.modo === 'peso';
   const cands = store.estado.candidatos?.ingredientes?.[ingId]?.[t] || [];
-  ui.hoja = 'cand';
-  ui.candidato = { ingId, t, cands };
+  ui.hoja = enRevision ? 'rev' : 'cand';
+  ui.candidato = { ingId, t, cands, enRevision };
   hoja.innerHTML = `<div class="hoja-int">
     <div class="hoja-cab"><div><h2>${esc(ing.nombre)}</h2><div class="suave">${nombreTienda(t)}${peso ? ' · se compra al peso' : ''}</div></div>
       <button class="icono" data-acc="cerrar" aria-label="Cerrar">✕</button></div>
+    ${enRevision ? '<p><button data-acc="revVolver">← Volver al precio</button></p>' : ''}
     <div class="hoja-lista">${cands.map((c, k) => {
       const valido = !peso || (c.unidad === 'kg' && c.precio_unidad != null);
       const principal = peso && valido ? `${euro.format(c.precio_unidad)}/kg` : euro.format(c.precio);
@@ -960,7 +963,7 @@ function abrirCandidatos(ingId, t) {
         <div class="p"><strong class="num">${principal}</strong>
           <button class="mini primario" data-acc="cand" data-i="${k}" ${valido ? '' : 'disabled'}>Elegir</button></div></div>`;
     }).join('') || '<p class="suave">No hay candidatos. Ejecuta «node scraper/run.mjs candidatos».</p>'}</div></div>`;
-  hoja.showModal();
+  if (!hoja.open) hoja.showModal();
 }
 
 // Hoja «Nuevo ingrediente»: nombre, tipo y el precio de cada tienda, todo de una vez.
@@ -1395,6 +1398,12 @@ document.addEventListener('click', (ev) => {
       if (!cola.length) return avisar('No hay precios antiguos que revisar a mano');
       return abrirRevision(cola, 'Revisar precios');
     }
+    case 'revElegir': {
+      const r = ui.rev;
+      if (!r || r.i >= r.cola.length) return;
+      return abrirCandidatos(r.cola[r.i].id, r.cola[r.i].t, true);
+    }
+    case 'revVolver': return pintarRevision();
     case 'revSaltar': {
       if (!ui.rev) return;
       ui.rev.saltados++; ui.rev.i++;
@@ -1609,9 +1618,22 @@ document.addEventListener('click', (ev) => {
       return accion(() => store.vaciarMenu());
     case 'elegir': return abrirCandidatos(id, t);
     case 'cand': {
-      const { ingId, t: tienda, cands } = ui.candidato;
+      const { ingId, t: tienda, cands, enRevision } = ui.candidato;
       const c = cands[Number(b.dataset.i)];
       const peso = esPeso(ingId);
+      if (enRevision && ui.rev) {
+        const r = ui.rev;
+        return accion(async () => {
+          await store.setEleccion(ingId, tienda, {
+            nombre: c.nombre, ext_id: c.ext_id, url: c.url,
+            precio: peso ? c.precio_unidad : c.precio,
+            precio_unidad: c.precio_unidad, unidad: c.unidad, origen: 'auto',
+          });
+          r.enlazados++; r.i++;
+          ui.hoja = 'rev';
+          pintarRevision();
+        });
+      }
       hoja.close();
       return accion(() => store.setEleccion(ingId, tienda, {
         nombre: c.nombre, ext_id: c.ext_id, url: c.url,
