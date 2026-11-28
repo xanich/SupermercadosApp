@@ -256,6 +256,47 @@ export function quitarOrigen(lista, modos, quitar = null) {
   return { borrar, poner };
 }
 
+/**
+ * Quita de la lista solo una parte de lo que aporta una receta (p. ej. el de un dia del menu).
+ * aportes: { ingrediente_id: { receta_id: cantidad a restar } } (como devuelve aportesRecetas).
+ * Igual que quitarOrigen: lo puesto a mano se conserva y la linea se borra si no queda nada.
+ * Devuelve { borrar: [ids], poner: { id: { cantidad, recetas } } }.
+ */
+export function quitarParte(lista, modos, aportes) {
+  const borrar = [];
+  const poner = {};
+  for (const [id, restar] of Object.entries(aportes)) {
+    const v = lista[id];
+    if (!v) continue;
+    const origen = normalizarOrigen(v.recetas);
+    const redondear = (n) => (modos[id] === 'peso' ? r3(n) : Math.ceil(n - 1e-9));
+    const conocido = Object.values(origen).every((n) => n != null);
+    const total = Object.values(origen).reduce((s, n) => s + (n || 0), 0);
+    const quedan = { ...origen };
+    let quitado = 0;
+    for (const [r, n] of Object.entries(restar)) {
+      if (!(r in quedan)) continue; // esa receta no aporta a esta linea: no se toca
+      const antes = quedan[r];
+      const despues = antes == null ? null : r3(antes - n);
+      quitado += antes == null ? n : Math.min(n, antes);
+      if (despues != null && despues <= 0.0005) delete quedan[r];
+      else quedan[r] = despues;
+    }
+    if (!quitado) continue;
+    let cantidad;
+    if (conocido) {
+      const resto = Object.values(quedan).reduce((s, n) => s + n, 0);
+      const extra = Math.max(0, Number(v.cantidad) - redondear(total));
+      cantidad = r3((resto > 0 ? redondear(resto) : 0) + extra);
+    } else {
+      cantidad = r3(Math.max(0, Number(v.cantidad) - quitado));
+    }
+    if (cantidad > 0) poner[id] = { cantidad, recetas: quedan };
+    else borrar.push(id);
+  }
+  return { borrar, poner };
+}
+
 export function diasDesde(iso, ahora = Date.now()) {
   if (!iso) return null;
   return Math.floor((ahora - new Date(iso).getTime()) / 86400000);

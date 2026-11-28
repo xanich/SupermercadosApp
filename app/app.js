@@ -1,6 +1,6 @@
 import { config, VERSION } from './config.js';
 import { crearStoreLocal, crearStoreSupabase } from './store.js';
-import { TIENDAS, nombreTienda, asignar, repartirLista, aportesRecetas, normalizarOrigen, quitarOrigen, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo, conVales, valeActivo, saldoTarjetas, hoyISO } from './compare.js';
+import { TIENDAS, nombreTienda, asignar, repartirLista, aportesRecetas, normalizarOrigen, quitarOrigen, quitarParte, tiendasDe, factorMenu, sumarRecetas, costeReceta, diasDesde, esAntiguo, conVales, valeActivo, saldoTarjetas, hoyISO } from './compare.js';
 
 const $ = (s) => document.querySelector(s);
 const vista = $('#vista');
@@ -208,7 +208,22 @@ function etqRecetas(x) {
 function previsionQuitar(sel) {
   const { lista, ingredientes } = store.estado;
   const modos = Object.fromEntries(ingredientes.map((i) => [i.id, i.modo]));
-  const c = quitarOrigen(lista, modos, sel);
+  return resumenCambio(quitarOrigen(lista, modos, sel));
+}
+
+// Lo que se quitaria al deshacer un hueco concreto del menu (clave 'dia|comida|quien').
+function previsionHueco(clave) {
+  const { lista, ingredientes, recetas, menu } = store.estado;
+  const rid = menu[clave];
+  const r = recetas[rid];
+  if (!r) return resumenCambio({ borrar: [], poner: {} });
+  const modos = Object.fromEntries(ingredientes.map((i) => [i.id, i.modo]));
+  const factor = factorMenu(r.personas, clave.split('|')[2]);
+  return resumenCambio(quitarParte(lista, modos, aportesRecetas([{ receta_id: rid, factor }], recetas)));
+}
+
+function resumenCambio(c) {
+  const { lista } = store.estado;
   const nombres = (ids) => ids.map((id) => ingrediente(id)?.nombre).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
   const reducidos = Object.keys(c.poner).filter((id) => Number(lista[id].cantidad) !== c.poner[id].cantidad);
   return { cambio: c, quitan: nombres(c.borrar), reducen: nombres(reducidos) };
@@ -223,10 +238,37 @@ async function quitarRecetas(sel) {
   if (claves.length) await store.marcarPasado(claves, false);
 }
 
+// Quita de la lista solo lo de un hueco del menu y lo deja pendiente de pasar.
+async function quitarHueco(clave) {
+  const p = previsionHueco(clave);
+  await store.cambiarLista(p.cambio);
+  await store.marcarPasado([clave], false);
+}
+
+// Huecos del menu ya pasados a la lista que usan esa receta, en orden de semana.
+function huecosPasadosDe(rid) {
+  const { menu, pasado } = store.estado;
+  const orden = new Map(COMIDAS.map((c, i) => [c.id, i]));
+  return Object.keys(menu)
+    .filter((k) => menu[k] === rid && pasado[k])
+    .sort((a, b) => {
+      const [da, ca, qa] = a.split('|');
+      const [db, cb, qb] = b.split('|');
+      return Number(da) - Number(db) || (orden.get(ca) ?? 0) - (orden.get(cb) ?? 0) || qa.localeCompare(qb);
+    });
+}
+
+const textoHueco = (k) => {
+  const [d, c, q] = k.split('|');
+  const comida = COMIDAS.find((x) => x.id === c)?.nombre ?? c;
+  return `${DIAS[Number(d)]} · ${comida.toLowerCase()}${q === 'ambos' ? '' : ` (${nombreP(q)})`}`;
+};
+
 function abrirQuitarReceta(rid) {
   const r = store.estado.recetas[rid];
   if (!r) return;
   const p = previsionQuitar(new Set([rid]));
+  const huecos = huecosPasadosDe(rid);
   ui.hoja = 'quitarReceta';
   ui.qr = { rid };
   hoja.innerHTML = `<div class="hoja-int">
@@ -235,7 +277,13 @@ function abrirQuitarReceta(rid) {
       ${p.quitan.length ? `<p><strong>Salen de la lista (${p.quitan.length}):</strong> ${esc(p.quitan.join(', '))}</p>` : ''}
       ${p.reducen.length ? `<p><strong>Se quedan con menos cantidad</strong> porque los usan otras recetas o los añadisteis a mano: ${esc(p.reducen.join(', '))}</p>` : ''}
       ${!p.quitan.length && !p.reducen.length ? '<p class="suave">No hay nada de esta receta en la lista.</p>' : ''}
-      <p class="suave">Lo que añadisteis a mano no se toca. Los días del menú con esta receta vuelven a quedar pendientes de pasar.</p></div>
+      <p class="suave">Lo que añadisteis a mano no se toca. Los días del menú con esta receta vuelven a quedar pendientes de pasar.</p>
+      ${huecos.length > 1 ? `<p class="suave sec-v">O quitar solo un día:</p>${huecos.map((k) => {
+        const q = previsionHueco(k);
+        const m = q.quitan.length + q.reducen.length;
+        return `<button class="ancho-b" data-acc="quitarHueco" data-k="${esc(k)}"><strong>${esc(textoHueco(k))}</strong>
+          <span class="suave">${m ? `${m} ${m === 1 ? 'producto' : 'productos'}${q.quitan.length ? `, salen ${q.quitan.length}` : ''}` : 'Nada que quitar'}</span></button>`;
+      }).join('')}` : ''}</div>
     <div class="hoja-pie"><button data-acc="cerrar">Cancelar</button>
       <button class="primario" data-acc="quitarRecetaOk" data-r="${esc(rid)}" ${p.quitan.length || p.reducen.length ? '' : 'disabled'}>Quitar de la lista</button></div></div>`;
   hoja.showModal();
@@ -1200,6 +1248,14 @@ document.addEventListener('click', (ev) => {
         await quitarRecetas(new Set([b.dataset.r]));
         hoja.close();
         avisar(`Quitado de la lista lo de «${r?.nombre ?? 'la receta'}»`);
+      });
+    }
+    case 'quitarHueco': {
+      const k = b.dataset.k;
+      return accion(async () => {
+        await quitarHueco(k);
+        hoja.close();
+        avisar(`Quitado de la lista lo de ${textoHueco(k)}`);
       });
     }
     case 'vaciarRecetas':

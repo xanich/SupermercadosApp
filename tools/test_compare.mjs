@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, aportesRecetas, sumarOrigenes, quitarOrigen, valeActivo, conVales, saldoTarjetas } from '../app/compare.js';
+import { asignar, tiendasDe, factorMenu, sumarRecetas, costeReceta, repartirLista, aportesRecetas, sumarOrigenes, quitarOrigen, valeActivo, conVales, saldoTarjetas, quitarParte } from '../app/compare.js';
 
 const e = (precio, extra = {}) => ({ precio, precio_unidad: null, unidad: null, ...extra });
 const el = {
@@ -196,6 +196,33 @@ assert.equal(de('dia').faltan, 2); // pollo y sal
   const compras = [{ lineas: [{ tienda: 'eroski', vale: 1.5 }, { tienda: 'dia', vale: 0 }] }, { lineas: [{ tienda: 'eroski', vale: 0.3 }] }];
   assert.deepEqual(saldoTarjetas(compras), { eroski: 1.8 });
   assert.deepEqual(saldoTarjetas(compras, { eroski: 1 }), { eroski: 0.8 });
+}
+
+// Quitar solo un dia: pescado con patatas dos veces (juntos) + patatas a mano + otra receta con patatas.
+{
+  const recetas = { pp: { personas: 2, ingredientes: [{ ingrediente_id: 'pescado', cantidad: 0.4 }, { ingrediente_id: 'patata', cantidad: 3 }] },
+    ens: { personas: 2, ingredientes: [{ ingrediente_id: 'patata', cantidad: 2 }] } };
+  const ings = [{ id: 'pescado', modo: 'peso' }, { id: 'patata', modo: 'unidad' }];
+  const modos = { pescado: 'peso', patata: 'unidad' };
+  const partes = [{ receta_id: 'pp', factor: 2 }, { receta_id: 'pp', factor: 2 }, { receta_id: 'ens', factor: 1 }];
+  const tot = sumarRecetas(partes, recetas, ings);
+  const lista = {};
+  const ap = aportesRecetas(partes, recetas);
+  for (const [id, n] of Object.entries(tot)) lista[id] = { cantidad: n, hecho: false, recetas: ap[id] };
+  lista.patata.cantidad += 1; // una a mano
+  assert.deepEqual([lista.pescado.cantidad, lista.patata.cantidad], [1.6, 15]);
+  const uno = quitarParte(lista, modos, aportesRecetas([{ receta_id: 'pp', factor: 2 }], recetas));
+  assert.deepEqual(uno.borrar, []);
+  assert.equal(uno.poner.pescado.cantidad, 0.8);
+  assert.equal(uno.poner.pescado.recetas.pp, 0.8);
+  assert.equal(uno.poner.patata.cantidad, 9, '12 -6 = 6 +2 de la otra receta +1 a mano');
+  // Quitar el segundo dia: el pescado desaparece y las patatas se quedan con lo de la otra receta y lo manual.
+  const l2 = { pescado: { ...lista.pescado, ...uno.poner.pescado }, patata: { ...lista.patata, ...uno.poner.patata } };
+  const dos = quitarParte(l2, modos, aportesRecetas([{ receta_id: 'pp', factor: 2 }], recetas));
+  assert.deepEqual(dos.borrar, ['pescado']);
+  assert.equal(dos.poner.patata.cantidad, 3);
+  // Una receta que no aporta a la linea no la toca.
+  assert.deepEqual(quitarParte(lista, modos, { pescado: { ens: 1 } }), { borrar: [], poner: {} });
 }
 
 // La version del service worker (cache) debe coincidir con la de config.js.
