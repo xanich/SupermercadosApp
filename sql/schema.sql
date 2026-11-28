@@ -134,12 +134,40 @@ end $$;
 -- Huecos del menu ya pasados a la lista (compartido entre los dos moviles, para no repetirlos).
 alter table menu add column if not exists pasado boolean not null default false;
 
+-- Suma cantidades a la lista de forma atomica: si los dos moviles suman a la vez, no se pierde ninguna.
+-- items: [{ "ingrediente_id": "...", "cantidad": 1, "recetas": { "receta_id": 1 } }]
+create or replace function sumar_lista(items jsonb) returns void
+language plpgsql as $$
+declare it jsonb;
+begin
+  for it in select * from jsonb_array_elements(items) loop
+    insert into lista (ingrediente_id, cantidad, hecho, recetas)
+    values (it->>'ingrediente_id', (it->>'cantidad')::numeric, false,
+            case when jsonb_typeof(it->'recetas') = 'object' then it->'recetas' else '{}'::jsonb end)
+    on conflict (ingrediente_id) do update set
+      cantidad = round(lista.cantidad + excluded.cantidad, 3),
+      hecho = false,
+      recetas = (
+        select coalesce(jsonb_object_agg(k, round(sm, 3)), '{}'::jsonb)
+        from (
+          select k, sum(v) as sm from (
+            select key as k, value::numeric as v
+              from jsonb_each(case when jsonb_typeof(lista.recetas) = 'object' then lista.recetas else '{}'::jsonb end)
+              where jsonb_typeof(value) = 'number'
+            union all
+            select key, value::numeric from jsonb_each(excluded.recetas) where jsonb_typeof(value) = 'number'
+          ) u group by k
+        ) t
+      );
+  end loop;
+end $$;
+
 -- Para ver los cambios en tiempo real en los dos moviles.
 -- (Se puede ejecutar el archivo varias veces: solo añade las tablas que falten.)
 do $$
 declare t text;
 begin
-  foreach t in array array['lista','elecciones','ingredientes','recetas','receta_ingredientes','menu','compras'] loop
+  foreach t in array array['lista','elecciones','ingredientes','recetas','receta_ingredientes','menu','compras','ajustes'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table %I', t);

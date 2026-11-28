@@ -1,5 +1,5 @@
 // Almacenamiento: modo local (localStorage, para probar) o Supabase (compartido entre moviles).
-import { TIENDAS, sumarOrigenes } from './compare.js';
+import { TIENDAS, sumarOrigenes, normalizarOrigen } from './compare.js';
 
 const AJUSTES_INICIALES = {
   tiendas: TIENDAS.map((t) => t.id),
@@ -53,6 +53,9 @@ function huecoPasado(e, dia, comida) {
   const claves = ['ambos', 'p1', 'p2'].map((q) => `${dia}|${comida}|${q}`).filter((k) => e.menu[k]);
   return claves.length > 0 && claves.every((k) => e.pasado[k]);
 }
+
+// Error de red (sin conexion o sin cobertura), no un error de la base de datos.
+const esRed = (err) => !err?.code && /fetch|network|load failed|conexi|timeout/i.test(String(err?.message || err));
 
 async function cargarJson(url) {
   try {
@@ -273,9 +276,12 @@ export async function crearStoreLocal() {
 
 // ------------------------------------------------------------------ Supabase
 // OJO: esta parte no se ha podido probar contra un proyecto real. Ver README.
-export async function crearStoreSupabase(config) {
-  const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
-  const sb = createClient(config.supabaseUrl, config.supabaseAnonKey);
+export async function crearStoreSupabase(config, opciones = {}) {
+  let sb = opciones.cliente; // (las pruebas pasan un cliente simulado)
+  if (!sb) {
+    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
+    sb = createClient(config.supabaseUrl, config.supabaseAnonKey);
+  }
   const s = crearBase('supabase');
   const e = s.estado;
   e.candidatos = await cargarJson('../data/candidatos.json');
@@ -297,14 +303,40 @@ export async function crearStoreSupabase(config) {
     location.reload();
   };
 
-  const recargar = async () => {
-    const [ing, ele, lis, aju] = await Promise.all([
+  // ---- Sincronizacion entre moviles
+  // Los cambios de la lista se ven al instante en pantalla y se envian en segundo plano, solo con lo que cambia
+  // (no la fila entera: asi dos moviles no se pisan). Sin conexion se guardan en una cola y se reenvian al volver.
+  s.sync = { estado: 'ok', pendientes: 0, ultima: null }; // estado: 'ok' | 'sinConexion'
+  const cola = [];     // cambios de la lista aun sin enviar, en orden
+  let escrituras = 0;  // cambios en vuelo: mientras los haya no se sustituye la pantalla por una recarga que puede ser vieja
+  let vaciando = null;
+  const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+  const marcarRed = (ok) => {
+    const estado = ok ? 'ok' : 'sinConexion';
+    const cambia = s.sync.estado !== estado || s.sync.pendientes !== cola.length;
+    s.sync.estado = estado;
+    s.sync.pendientes = cola.length;
+    if (ok) s.sync.ultima = ahora();
+    if (cambia) s.avisar();
+  };
+
+  const traer = async () => {
+    const [ing, ele, lis, aju, rec, rin, men, com] = await Promise.all([
       sb.from('ingredientes').select('*').order('nombre'),
       sb.from('elecciones').select('*'),
       sb.from('lista').select('*'),
       sb.from('ajustes').select('*'),
+      sb.from('recetas').select('*'),
+      sb.from('receta_ingredientes').select('*'),
+      sb.from('menu').select('*'),
+      sb.from('compras').select('*').order('fecha', { ascending: false }),
     ]);
     for (const r of [ing, ele, lis, aju]) if (r.error) throw r.error;
+    return { ing, ele, lis, aju, rec, rin, men, com };
+  };
+
+  // Se aplica todo de golpe (sin estados a medias) una vez descargado.
+  const aplicar = ({ ing, ele, lis, aju, rec, rin, men, com }) => {
     e.ingredientes = ing.data;
     e.elecciones = Object.fromEntries(ele.data.map((x) => [`${x.ingrediente_id}|${x.tienda}`, x]));
     e.lista = Object.fromEntries(lis.data.map((x) => [x.ingrediente_id, {
@@ -317,11 +349,6 @@ export async function crearStoreSupabase(config) {
     e.ajustes = { ...AJUSTES_INICIALES, ...Object.fromEntries(aju.data.map((x) => [x.clave, x.valor])) };
 
     // Recetas y menu: si sus tablas aun no existen (falta ejecutar schema.sql), el resto sigue funcionando.
-    const [rec, rin, men] = await Promise.all([
-      sb.from('recetas').select('*'),
-      sb.from('receta_ingredientes').select('*'),
-      sb.from('menu').select('*'),
-    ]);
     s.faltanTablas = Boolean(rec.error || rin.error || men.error);
     if (s.faltanTablas) {
       e.recetas = {};
@@ -333,12 +360,92 @@ export async function crearStoreSupabase(config) {
       e.pasado = Object.fromEntries(men.data.filter((x) => x.pasado && x.receta_id).map((x) => [`${x.dia}|${x.comida}|${x.quien || 'ambos'}`, true]));
     }
     // Compras terminadas: si la tabla aun no existe, el resto sigue funcionando.
-    const com = await sb.from('compras').select('*').order('fecha', { ascending: false });
     s.faltanCompras = Boolean(com.error);
-    e.compras = com.error ? [] : com.data.map((x) => ({ id: x.id, fecha: x.fecha, total: Number(x.total), lineas: x.lineas || [] }));
-    s.avisar();
+    e.compras = com.error ? [] : com.data.map((c) => ({ id: c.id, fecha: c.fecha, total: Number(c.total), lineas: c.lineas || [] }));
+  };
+
+  // Recargas ordenadas: si ya hay una en marcha, se pide otra al terminar (nunca dos a la vez, y una
+  // respuesta antigua no puede pisar a una nueva). Los errores de red no se lanzan: se anotan en s.sync.
+  let cargando = null;
+  let otraVez = false;
+  const recargar = (opts = {}) => {
+    if (cargando) {
+      otraVez = true;
+      return cargando;
+    }
+    cargando = (async () => {
+      try {
+        do {
+          otraVez = false;
+          let x;
+          try {
+            x = await traer();
+          } catch (err) {
+            if (opts.lanzar) throw err;
+            if (esRed(err)) marcarRed(false);
+            return;
+          }
+          if (cola.length) { vaciarCola(); return; }          // hay cambios sin enviar: primero esos
+          if (escrituras > 0) { otraVez = true; await esperar(120); continue; } // cambios en vuelo: no pisarlos
+          aplicar(x);
+          marcarRed(true);
+          s.avisar();
+        } while (otraVez);
+      } finally {
+        cargando = null;
+      }
+    })();
+    return cargando;
   };
   s.recargar = recargar;
+
+  const ejecutar = async (fn) => {
+    try {
+      const r = await fn();
+      return r?.error ?? null;
+    } catch (err) {
+      return err;
+    }
+  };
+  // Envia la cola en orden. Un error de red la detiene (se reintenta mas tarde); un error de la base de datos descarta ese cambio.
+  const vaciarCola = () => {
+    if (vaciando) return vaciando;
+    vaciando = (async () => {
+      try {
+        while (cola.length) {
+          const err = await ejecutar(cola[0].fn);
+          if (err && esRed(err)) { marcarRed(false); return; }
+          cola.shift();
+          marcarRed(true);
+        }
+      } finally {
+        vaciando = null;
+      }
+      recargar();
+    })();
+    return vaciando;
+  };
+  const enviar = async (fn) => {
+    if (cola.length) { // ya hay cambios esperando: este va detras, para mantener el orden
+      cola.push({ fn });
+      marcarRed(s.sync.estado === 'ok');
+      vaciarCola();
+      return;
+    }
+    escrituras++;
+    const err = await ejecutar(fn);
+    escrituras--;
+    if (err && esRed(err)) { // sin conexion: el cambio sigue en pantalla y se reenviara al volver
+      cola.push({ fn });
+      marcarRed(false);
+      return;
+    }
+    marcarRed(true);
+    recargar(); // confirma lo guardado (o deshace el cambio si la base lo ha rechazado)
+    if (err) throw err;
+  };
+  const refrescar = () => (cola.length ? vaciarCola() : recargar());
+  s.refrescar = refrescar;
 
   s.setEleccion = async (ing, tienda, cambios) => {
     const k = `${ing}|${tienda}`;
@@ -350,12 +457,18 @@ export async function crearStoreSupabase(config) {
     await recargar();
   };
   s.setLista = async (ing, cambios) => {
-    const r =
-      cambios === null
-        ? await sb.from('lista').delete().eq('ingrediente_id', ing)
-        : await sb.from('lista').upsert({ cantidad: 1, hecho: false, ...e.lista[ing], ...cambios, ingrediente_id: ing });
-    if (r.error) throw r.error;
-    await recargar();
+    const existe = ing in e.lista;
+    if (cambios === null) delete e.lista[ing];
+    else if (existe) Object.assign(e.lista[ing], cambios);
+    else e.lista[ing] = { cantidad: 1, hecho: false, ...cambios };
+    s.avisar();
+    // Solo se envia lo que cambia. «update» no vuelve a crear una linea que el otro movil acaba de borrar,
+    // y al añadir una linea que ya existe no se pisa la suya.
+    await enviar(() => (cambios === null
+      ? sb.from('lista').delete().eq('ingrediente_id', ing)
+      : existe
+        ? sb.from('lista').update(cambios).eq('ingrediente_id', ing)
+        : sb.from('lista').upsert({ cantidad: 1, hecho: false, ...cambios, ingrediente_id: ing }, { onConflict: 'ingrediente_id', ignoreDuplicates: true })));
   };
   s.setAjuste = async (clave, valor) => {
     const { error } = await sb.from('ajustes').upsert({ clave, valor });
@@ -381,9 +494,11 @@ export async function crearStoreSupabase(config) {
   s.sumarLista = async (cantidades, origenes = {}) => {
     const filas = filasSumadas(e, cantidades, origenes);
     if (!filas.length) return;
-    const { error } = await sb.from('lista').upsert(filas);
-    if (error) throw error;
-    await recargar();
+    const items = filas.map((f) => ({ ingrediente_id: f.ingrediente_id, cantidad: cantidades[f.ingrediente_id], recetas: normalizarOrigen(origenes[f.ingrediente_id]) }));
+    for (const f of filas) e.lista[f.ingrediente_id] = { ...e.lista[f.ingrediente_id], cantidad: f.cantidad, hecho: false, recetas: f.recetas };
+    s.avisar();
+    // La suma la hace la base de datos (funcion sumar_lista): si el otro movil suma a la vez, no se pierde ninguna.
+    await enviar(() => sb.rpc('sumar_lista', { items }));
   };
   s.guardarReceta = async ({ id, nombre, personas, ingredientes }) => {
     comprobarTablas();
@@ -429,9 +544,9 @@ export async function crearStoreSupabase(config) {
     await recargar();
   };
   s.vaciarLista = async () => {
-    const { error } = await sb.from('lista').delete().neq('ingrediente_id', '');
-    if (error) throw error;
-    await recargar();
+    e.lista = {};
+    s.avisar();
+    await enviar(() => sb.from('lista').delete().neq('ingrediente_id', ''));
   };
   const comprobarCompras = () => {
     if (s.faltanCompras) throw new Error('Falta la tabla de compras en Supabase: ejecuta sql/schema.sql (ver README).');
@@ -461,28 +576,39 @@ export async function crearStoreSupabase(config) {
     await recargar();
   };
   s.cambiarLista = async ({ borrar = [], poner = {} }) => {
-    if (borrar.length) {
-      const d = await sb.from('lista').delete().in('ingrediente_id', borrar);
-      if (d.error) throw d.error;
-    }
-    const filas = Object.entries(poner).filter(([id]) => e.lista[id]).map(([id, c]) => ({ ...e.lista[id], ...c, ingrediente_id: id }));
-    if (filas.length) {
-      const u = await sb.from('lista').upsert(filas);
-      if (u.error) throw u.error;
-    }
-    await recargar();
+    for (const id of borrar) delete e.lista[id];
+    for (const [id, c] of Object.entries(poner)) if (e.lista[id]) Object.assign(e.lista[id], c);
+    s.avisar();
+    await enviar(async () => {
+      if (borrar.length) {
+        const d = await sb.from('lista').delete().in('ingrediente_id', borrar);
+        if (d.error) return d;
+      }
+      for (const [id, c] of Object.entries(poner)) {
+        const u = await sb.from('lista').update({ cantidad: c.cantidad, recetas: c.recetas }).eq('ingrediente_id', id);
+        if (u.error) return u;
+      }
+      return {};
+    });
   };
   // Marca (o desmarca) huecos del menu como ya pasados a la lista; lo ven los dos moviles.
   s.marcarPasado = async (claves, valor = true) => {
     comprobarTablas();
-    const filas = claves.filter((k) => k in e.menu).map((k) => {
-      const [dia, comida, quien] = k.split('|');
-      return { dia: Number(dia), comida, quien, receta_id: e.menu[k] ?? null, pasado: valor };
+    const ks = claves.filter((k) => k in e.menu);
+    if (!ks.length) return;
+    for (const k of ks) {
+      if (valor) e.pasado[k] = true;
+      else delete e.pasado[k];
+    }
+    s.avisar();
+    await enviar(async () => {
+      for (const k of ks) {
+        const [dia, comida, quien] = k.split('|');
+        const u = await sb.from('menu').update({ pasado: valor }).eq('dia', Number(dia)).eq('comida', comida).eq('quien', quien);
+        if (u.error) return u;
+      }
+      return {};
     });
-    if (!filas.length) return;
-    const { error } = await sb.from('menu').upsert(filas, { onConflict: 'dia,comida,quien' });
-    if (error) throw error;
-    await recargar();
   };
   s.vaciarMenu = async () => {
     comprobarTablas();
@@ -496,7 +622,7 @@ export async function crearStoreSupabase(config) {
     s.necesitaLogin = true;
     return s;
   }
-  await recargar();
+  await recargar({ lanzar: true });
   sb.channel('cambios')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'lista' }, recargar)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'elecciones' }, recargar)
@@ -505,6 +631,15 @@ export async function crearStoreSupabase(config) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'receta_ingredientes' }, recargar)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, recargar)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'compras' }, recargar)
-    .subscribe();
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'ajustes' }, recargar)
+    .subscribe((estado) => {
+      if (estado === 'SUBSCRIBED') refrescar(); // al (re)conectar se recupera lo que pasara mientras no habia conexion
+      else if (estado === 'CHANNEL_ERROR' || estado === 'TIMED_OUT') marcarRed(false);
+    });
+  // Al volver a la app, al recuperar la red y cada minuto: se reenvia lo pendiente y se recarga.
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) refrescar(); });
+  if (typeof window !== 'undefined') window.addEventListener('online', refrescar);
+  const reloj = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) refrescar(); }, 60000);
+  reloj.unref?.();
   return s;
 }

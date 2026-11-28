@@ -61,7 +61,7 @@ let store;
 const ui = {
   tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
-  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(),
+  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null,
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -109,11 +109,21 @@ function vistaLogin() {
     </div></div>`;
 }
 
+// Estado de la sincronización con el otro móvil (solo con Supabase; en modo local no hay nada que sincronizar).
+function indicadorSync() {
+  const y = store.sync;
+  if (!y) return '';
+  if (y.estado === 'sinConexion') {
+    return `<span class="sync off" role="status">Sin conexión${y.pendientes ? ` · ${y.pendientes} ${y.pendientes === 1 ? 'cambio' : 'cambios'} sin enviar` : ''}</span>`;
+  }
+  return '<span class="sync" role="status">Sincronizado</span>';
+}
+
 function vistaLista() {
   const { elecciones, ajustes } = store.estado;
   const items = itemsLista();
   const dias = Number(ajustes.diasCaducidad) || 7;
-  const cab = `<div class="cabecera"><h1>Compra</h1><button class="primario" data-acc="abrirAdd">＋ Añadir</button></div>`;
+  const cab = `<div class="cabecera"><div><h1>Compra</h1>${indicadorSync()}</div><button class="primario" data-acc="abrirAdd">＋ Añadir</button></div>`;
 
   if (!items.length) {
     return cab + `<div class="vacio">
@@ -909,6 +919,12 @@ function render() {
   if (store.necesitaLogin) {
     vista.innerHTML = vistaLogin();
     return;
+  }
+  if (store.sync) {
+    // Aviso al perder o recuperar la conexión (una sola vez por cambio de estado).
+    const est = store.sync.estado;
+    if (ui.red && ui.red !== est) avisar(est === 'ok' ? 'Conexión recuperada: cambios enviados' : 'Sin conexión: los cambios se enviarán al volver');
+    ui.red = est;
   }
   const act = document.activeElement;
   const foco = act && vista.contains(act) && act.dataset.acc && !act.matches('select') // devolver el foco a un select reabre su lista en el móvil
