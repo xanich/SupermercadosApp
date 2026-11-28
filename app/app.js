@@ -579,7 +579,7 @@ function vistaProductos() {
       const e = elecciones[`${ing.id}|${t}`];
       const hayCand = candidatos?.ingredientes?.[ing.id]?.[t]?.length;
       h += `<div class="fila-prod"><div class="arriba"><span class="t">${punto(t)}${nombreTienda(t)}</span>
-          ${enlaceTienda(t, ing.consulta, e) ? `<a class="mini suave-b enlace-web" href="${esc(enlaceTienda(t, ing.consulta, e))}" target="_blank" rel="noopener" aria-label="Buscar ${esc(ing.nombre)} en la web de ${nombreTienda(t)}">Buscar en la web ↗</a>` : ''}
+          ${enlaceTienda(t, ing.consulta, e) ? `<a class="mini suave-b enlace-web" href="${esc(enlaceTienda(t, ing.consulta, e))}" target="_blank" rel="noopener" title="Buscar en la web" aria-label="Buscar ${esc(ing.nombre)} en la web de ${nombreTienda(t)}">↗</a>` : ''}
           ${AUTO.has(t) && hayCand ? `<button class="mini" data-acc="elegir" data-id="${esc(ing.id)}" data-t="${t}">Elegir</button>` : ''}
           <button class="mini suave-b" data-acc="nombre" data-id="${esc(ing.id)}" data-t="${t}">Editar</button></div>
         <div class="abajo">${e?.nombre ? limpiar(e.nombre) + ' · ' : ''}${e?.precio != null ? `<strong class="num">${euro.format(e.precio)}${peso ? '/kg' : ''}</strong> ` : '<span>sin precio </span>'}${etiqueta(e, dias)}</div></div>`;
