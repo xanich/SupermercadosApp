@@ -61,7 +61,7 @@ let store;
 const ui = {
   tab: 'lista', buscarProd: '', buscarAdd: '', buscarPrecio: '', preciosModo: 'lista', preciosReceta: null,
   hoja: null, candidato: null, receta: null, buscarRec: '',
-  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null,
+  yo: leerYo(), menuVer: 'mio', ni: null, ep: null, cocina: 'menu', le: null, compraAbierta: new Set(), red: null, vale: null, actualizando: false,
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -378,6 +378,19 @@ function resumenCosteReceta(receta, items) {
   </div></section>`;
 }
 
+// Botón para refrescar de golpe los precios de BM y Eroski que se actualizan solos (solo con Supabase).
+function botonActualizar() {
+  if (!store.actualizarPrecios) return '';
+  const { elecciones, ajustes } = store.estado;
+  const n = Object.values(elecciones).filter((e) => e.origen === 'auto').length;
+  if (!n) return '';
+  const ult = ajustes.ultimaActualizacionPrecios ? new Date(ajustes.ultimaActualizacionPrecios).getTime() : 0;
+  const min = ult ? Math.max(0, Math.round((Date.now() - ult) / 60000)) : null;
+  const cuando = min == null ? 'Aún no se ha actualizado desde la app.' : min < 1 ? 'Actualizado ahora mismo.' : min < 60 ? `Última vez: hace ${min} min.` : `Última vez: hace ${Math.round(min / 60)} h.`;
+  return `<div class="actualizar"><button data-acc="actualizarPrecios" ${ui.actualizando ? 'disabled' : ''}>${ui.actualizando ? 'Actualizando…' : `Actualizar precios automáticos (${n})`}</button>
+    <span class="suave">${ui.actualizando ? 'Puede tardar un minuto.' : cuando}</span></div>`;
+}
+
 function vistaPrecios() {
   const { ingredientes, elecciones, ajustes } = store.estado;
   const dias = Number(ajustes.diasCaducidad) || 7;
@@ -420,6 +433,7 @@ function vistaPrecios() {
   let h = `<div class="cabecera"><div><h1>Precios</h1><p class="suave">${explica}</p></div></div>
     <div class="segmentos" role="group" aria-label="Qué precios ver">${MODOS_PRECIO.map((m) =>
       `<button data-acc="modoPrecios" data-modo="${m.id}" aria-pressed="${m.id === modo}">${m.nombre}</button>`).join('')}</div>`;
+  h += botonActualizar();
   if (modo === 'receta') {
     if (!recetas.length) {
       return h + `<div class="vacio"><h2>Aún no hay recetas</h2><p>Crea una receta y aquí verás sus precios y lo que cuesta.</p>
@@ -1273,6 +1287,23 @@ document.addEventListener('click', (ev) => {
         avisar('Lista vaciada');
       });
     case 'modoPrecios': ui.preciosModo = b.dataset.modo; return render();
+    case 'actualizarPrecios': {
+      if (ui.actualizando) return;
+      ui.actualizando = true;
+      render();
+      return accion(async () => {
+        try {
+          const r = await store.actualizarPrecios();
+          if (r?.espera) return avisar(`Se actualizó hace un momento. Prueba en ${Math.ceil(r.espera / 60)} min.`);
+          const f = r?.fallos?.length || 0;
+          const resto = r?.sinTiempo || 0;
+          avisar(`Precios: ${r.ok} de ${r.total} actualizados${r.cambiados ? `, ${r.cambiados} han cambiado` : ''}${f ? `, ${f} sin leer` : ''}${resto ? `, ${resto} pendientes (vuelve a pulsar)` : ''}`);
+        } finally {
+          ui.actualizando = false;
+          render();
+        }
+      });
+    }
     case 'nuevoIng': return abrirNuevoIng();
     case 'crearRapido': return abrirNuevoIng(b.dataset.nombre, true);
     case 'crearIng': {

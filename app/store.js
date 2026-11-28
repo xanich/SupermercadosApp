@@ -479,6 +479,18 @@ export async function crearStoreSupabase(config, opciones = {}) {
     if (error) throw error;
     await recargar();
   };
+  // Pide a la funcion «actualizar-precios» de Supabase que lea de BM y Eroski los precios de lo ya elegido.
+  s.actualizarPrecios = async () => {
+    const { data, error } = await sb.functions.invoke('actualizar-precios');
+    if (error) {
+      let detalle = '';
+      try { detalle = (await error.context?.json?.())?.error || ''; } catch { /* sin detalle */ }
+      if (error.context?.status === 404) throw new Error('Falta la función «actualizar-precios» en Supabase (ver README).');
+      throw new Error(detalle || error.message || 'No se pudo contactar con Supabase.');
+    }
+    await recargar();
+    return data;
+  };
   s.setLista = async (ing, cambios) => {
     const existe = ing in e.lista;
     if (cambios === null) delete e.lista[ing];

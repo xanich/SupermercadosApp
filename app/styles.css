@@ -351,3 +351,5 @@ button.etq.rec::after { content: ' ×'; opacity: 0.55; }
 .etq.vale { background: var(--verde); color: #fff; }
 .vale-l { display: block; font-size: 0.72rem; color: var(--verde); font-weight: 600; text-align: right; }
 .vale-b { min-height: 0; min-width: 0; height: auto; }
+.actualizar { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
+.actualizar .suave { font-size: 0.8rem; }

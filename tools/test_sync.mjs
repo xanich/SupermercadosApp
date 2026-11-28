@@ -244,5 +244,21 @@ const fila = (base, id) => base.t.lista.find((f) => f.ingrediente_id === id);
   console.log('11 · marcar pasado no pisa la receta: OK');
 }
 
+// 12) El boton «Actualizar precios»: llama a la funcion de Supabase, recarga y traduce los errores.
+{
+  const base = crearBase(); sembrar(base);
+  let llamadas = 0;
+  base.cliente.functions = { invoke: async (nombre) => { llamadas++; assert.equal(nombre, 'actualizar-precios'); return { data: { total: 3, ok: 3, cambiados: 1, fallos: [], sinTiempo: 0 }, error: null }; } };
+  const A = await abrir(base);
+  const r = await A.actualizarPrecios();
+  assert.equal(llamadas, 1);
+  assert.equal(r.cambiados, 1);
+  base.cliente.functions = { invoke: async () => ({ data: null, error: { message: 'x', context: { status: 404 } } }) };
+  await assert.rejects(() => A.actualizarPrecios(), /Falta la función/);
+  base.cliente.functions = { invoke: async () => ({ data: null, error: { message: 'x', context: { status: 401, json: async () => ({ error: 'Inicia sesion para actualizar los precios.' }) } } }) };
+  await assert.rejects(() => A.actualizarPrecios(), /Inicia sesion/);
+  console.log('12 · actualizar precios: OK');
+}
+
 console.log('sync: todas las pruebas OK');
 process.exit(0);
